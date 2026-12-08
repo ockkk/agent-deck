@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Agent Deck</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Agent Deck">
+<meta name="theme-color" content="#1a2150">
+<style>
+  :root {
+    --ink: #fff;
+    --ink-2: rgba(255,255,255,.74);
+    --ink-3: rgba(255,255,255,.52);
+    --line: rgba(255,255,255,.26);
+    --glass: rgba(255,255,255,.085);
+    --well: rgba(18,22,62,.30);
+    --mint: #86f2dc;
+    --amber: #ffd38a;
+    --rose: #ff9db0;
+    --r-card: 30px;
+    --r-row: 20px;
+    --gap: 16px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    color: var(--ink);
+    font: 500 15px/1.4 -apple-system, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", system-ui, sans-serif;
+    background: #161c48;
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  .num { font-family: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+
+  /* 배경: 해 질 녘 산 능선 */
+  .sky {
+    position: fixed; inset: 0; z-index: 0;
+    background:
+      radial-gradient(120% 70% at 78% 62%, rgba(255,186,140,.55), transparent 60%),
+      linear-gradient(180deg, #171d4c 0%, #2b2f73 26%, #5a4a94 48%, #a66f9f 64%, #e59d8c 78%, #5b4a7e 100%);
+  }
+  .sky svg { position: absolute; left: 0; bottom: 0; width: 100%; height: 62%; }
+
+  .deck {
+    position: relative; z-index: 1; height: 100%;
+    padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    display: grid; gap: var(--gap);
+    grid-template-columns: 318px minmax(0, 1fr) 300px;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: "left main right" "left deck deck";
+  }
+  .col { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; min-width: 0; }
+  #left { grid-area: left; } #main { grid-area: main; } #right { grid-area: right; }
+
+  .card {
+    background: var(--glass);
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.34), inset 0 -18px 30px -24px rgba(255,255,255,.22), 0 14px 40px -18px rgba(8,10,40,.55);
+    -webkit-backdrop-filter: blur(22px) saturate(140%); backdrop-filter: blur(22px) saturate(140%);
+    padding: 16px;
+    min-height: 0; min-width: 0;
+  }
+  .card.grow { flex: 1; display: flex; flex-direction: column; }
+  .head { display: flex; align-items: center; gap: 8px; margin: 0 4px 12px; }
+  .head h2 { font-size: 17px; font-weight: 800; margin: 0; letter-spacing: -.01em; margin-right: auto; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    padding: 5px 11px; border-radius: 999px; font-size: 13px; font-weight: 700;
+    background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); color: var(--ink);
+  }
+  .pill.mint { color: var(--mint); } .pill.amber { color: var(--amber); } .pill.dim { color: var(--ink-3); font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 10px var(--mint); flex: none; }
+  .dot.off { background: var(--rose); box-shadow: 0 0 10px var(--rose); }
+
+  /* 시계 */
+  .clock { padding: 6px 8px 0; }
+  .clock .time { font-size: 84px; font-weight: 800; line-height: .95; letter-spacing: -.03em; text-shadow: 0 4px 24px rgba(10,10,50,.35); }
+  .clock .time small { font-size: 22px; font-weight: 700; color: var(--ink-2); margin-left: 6px; letter-spacing: 0; }
+  .clock .date { margin-top: 8px; font-size: 16px; font-weight: 700; color: var(--ink-2); }
+
+  /* 탭·필터 */
+  .tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin-bottom: 12px; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    flex: none; appearance: none; font: inherit; color: var(--ink); cursor: pointer;
+    padding: 7px 12px; border-radius: 999px; font-size: 14px; font-weight: 700;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.2);
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+  }
+  .tab b { font-weight: 700; color: var(--ink-3); }
+  .tab[aria-pressed="true"] { background: #fff; color: #23265e; border-color: #fff; }
+  .tab[aria-pressed="true"] b { color: #6a6ea6; }
+  .tab i { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); }
+  .tab[aria-pressed="true"] i { background: #19b79a; }
+
+  /* 사용량 */
+  .well { background: var(--well); border: 1px solid rgba(255,255,255,.16); border-radius: var(--r-row); padding: 13px 14px; }
+  .u-list { display: flex; flex-direction: column; gap: 8px; }
+  .u { padding: 10px 12px; }
+  .u-top { display: flex; align-items: center; gap: 7px; font-weight: 800; font-size: 14.5px; }
+  .u-top .ico { width: 24px; height: 24px; border-radius: 8px; box-shadow: none; } .u-top .ico svg { width: 15px; height: 15px; }
+  .u-top .plan { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,.14); color: var(--ink-2); }
+  .u-top .livep { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: var(--mint); }
+  .u-top .livep i { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); }
+  .u-top .asof { margin-left: auto; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+  .bar-row { display: grid; grid-template-columns: 34px 1fr 40px; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; margin-top: 7px; }
+  .bar-row .lab { color: var(--ink-2); }
+  .bar { height: 7px; border-radius: 7px; background: rgba(255,255,255,.16); overflow: hidden; }
+  .bar span { display: block; height: 100%; border-radius: 7px; background: linear-gradient(90deg, #7fe9f5, var(--mint)); transition: width .6s; }
+  .bar.hot span { background: linear-gradient(90deg, #ffc38a, var(--rose)); }
+  .bar-row .pct { text-align: right; font-size: 14px; font-weight: 800; }
+  .reset { grid-column: 2 / 4; margin-top: -5px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+  .stats { display: flex; gap: 14px; margin-top: 7px; }
+  .stat { display: flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; }
+  .stat .v { font-size: 16px; font-weight: 800; letter-spacing: -.02em; }
+  .stat .k { font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+
+  /* 맥 상태줄 */
+  .mac { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 14px; border-radius: 22px; margin-top: auto; }
+  .mac .host { font-weight: 800; font-size: 14px; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+  button.pill { appearance: none; font-family: inherit; cursor: pointer; min-height: 32px; }
+
+  /* 목록 공통 */
+  .list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 10px; scrollbar-width: none; border-radius: var(--r-row); }
+  .list::-webkit-scrollbar { display: none; }
+  .empty { margin: auto; text-align: center; color: var(--ink-3); font-weight: 600; padding: 24px 12px; font-size: 14px; }
+
+  /* 세션 행 */
+  .row { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 14px; }
+  .row.live { background: rgba(24,28,76,.42); border-color: rgba(255,255,255,.26); }
+  .ico { position: relative; width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; background: #fff; box-shadow: 0 6px 16px -8px rgba(0,0,0,.5); }
+  .ico svg { width: 28px; height: 28px; }
+  .ico.sm { width: 34px; height: 34px; border-radius: 11px; } .ico.sm svg { width: 20px; height: 20px; }
+  .ico img { width: 28px; height: 28px; display: block; } .ico.sm img { width: 20px; height: 20px; } .u-top .ico img { width: 15px; height: 15px; }
+  .ico img.full { width: 100%; height: 100%; border-radius: inherit; }
+  .ico u { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 50%; border: 3px solid #2c2f6c; background: #8b8fb8; }
+  .ico u.working { background: var(--mint); animation: pulse 1.6s ease-in-out infinite; }
+  .ico u.waiting { background: var(--amber); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 5px rgba(134,242,220,.28); } }
+  .row .t { font-size: 16.5px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ln { display: flex; gap: 7px; align-items: baseline; margin-top: 3px; font-size: 14px; color: var(--ink-2); min-width: 0; }
+  .ln em { flex: none; font-style: normal; font-size: 11px; font-weight: 800; padding: 1px 6px; border-radius: 6px; background: rgba(255,255,255,.16); color: var(--ink); }
+  .ln span { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
+  .live .ln.sum span { -webkit-line-clamp: 2; }
+  .meta { margin-top: 3px; font-size: 12.5px; font-weight: 600; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .side { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+  .side .ago { font-size: 12.5px; font-weight: 600; color: var(--ink-3); }
+
+  /* 알림 */
+  .ev { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 11px 12px; }
+  .ev.fresh { animation: drop .5s ease-out; border-color: var(--mint); }
+  @keyframes drop { from { transform: translateY(-10px); opacity: 0; } }
+  .ev .top { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--ink-3); }
+  .ev .top b { color: var(--mint); } .ev.waiting .top b { color: var(--amber); }
+  .ev .top span { margin-left: auto; }
+  .ev .t { font-size: 14.5px; font-weight: 800; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .ev .x { font-size: 12.5px; color: var(--ink-2); margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+  .slack-msg { font-size: 13px; color: var(--ink-2); margin-top: 8px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .slack-msg b { color: var(--ink); }
+
+  /* 버튼 덱 */
+  #deck { grid-area: deck; display: flex; gap: 10px; align-items: stretch; padding: 12px; }
+  #deck[hidden] { display: none; }
+  .keys { flex: 1; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
+  .key {
+    position: relative; appearance: none; font: inherit; color: var(--ink); cursor: pointer; overflow: hidden;
+    height: 82px; border-radius: 22px; background: var(--well); border: 1px solid rgba(255,255,255,.22);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.22); transition: transform .12s, background .2s;
+  }
+  .key::before { content: ""; position: absolute; top: 0; left: 26%; right: 26%; height: 4px; border-radius: 0 0 4px 4px; background: var(--kc, var(--mint)); }
+  .key .ki { font-size: 28px; line-height: 1; }
+  .key .kl { font-size: 12.5px; font-weight: 800; max-width: 92%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .key:active, .key.busy { transform: scale(.94); background: rgba(255,255,255,.2); }
+  .key.ok { border-color: var(--mint); } .key.fail { border-color: var(--rose); background: rgba(255,120,140,.22); }
+  .c-mint { --kc: #86f2dc; } .c-blue { --kc: #7fb6ff; } .c-violet { --kc: #b79cff; } .c-pink { --kc: #ff9dc6; } .c-amber { --kc: #ffd38a; } .c-coral { --kc: #ff9b82; }
+  #editBtn { align-self: center; }
+
+  /* 버튼 편집 창 (맥에서만 열림) */
+  #editor { position: fixed; inset: 0; z-index: 6; background: rgba(10,12,40,.6); display: grid; place-items: center; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  #editor[hidden] { display: none; }
+  .panel { width: min(860px, 94vw); max-height: 88vh; display: flex; flex-direction: column; background: #262a66; border: 1px solid var(--line); border-radius: 26px; padding: 18px; box-shadow: 0 30px 80px -20px #000; -webkit-user-select: text; user-select: text; }
+  .panel h3 { margin: 0 0 4px; font-size: 18px; } .panel p { margin: 0 0 12px; font-size: 13px; color: var(--ink-3); }
+  .erows { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .erow { display: grid; grid-template-columns: 54px 120px 92px 150px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+  .erow input, .erow select { font: inherit; font-size: 14px; color: var(--ink); background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.22); border-radius: 10px; padding: 8px 9px; min-width: 0; width: 100%; }
+  .erow select option { color: #111; }
+  .erow input:disabled { opacity: .35; }
+  .erow .mv { display: flex; gap: 4px; }
+  .erow .mv button, .pfoot button { appearance: none; font: inherit; font-weight: 700; font-size: 13px; color: var(--ink); background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); border-radius: 10px; padding: 7px 10px; cursor: pointer; }
+  .pfoot { display: flex; gap: 8px; margin-top: 14px; } .pfoot .sp { margin-right: auto; }
+  .pfoot .primary { background: #fff; color: #23265e; border-color: #fff; }
+
+  .row { cursor: pointer; }
+  .key .kt { font-size: 22px; font-weight: 800; line-height: 28px; }
+  .key.running { background: rgba(255,155,130,.26); border-color: #ff9b82; }
+
+  /* 세션 상세 */
+  #sheet { position: fixed; inset: 0; z-index: 6; background: rgba(10,12,40,.55); display: grid; place-items: center; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  #sheet[hidden] { display: none; }
+  #sheet .panel { width: min(640px, 92vw); }
+  .sh-head { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+  .sh-head .t { font-size: 19px; font-weight: 800; flex: 1; min-width: 0; }
+  .sh-body { overflow-y: auto; }
+  .sh-body h4 { margin: 12px 0 4px; font-size: 12px; font-weight: 800; color: var(--ink-3); }
+  .sh-body div { font-size: 15px; line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; }
+
+  /* 대기 화면 */
+  #standby { position: fixed; inset: 0; z-index: 8; background: #05061a; display: grid; place-items: center; text-align: center; cursor: pointer; }
+  #standby[hidden] { display: none; }
+  #sbBox { transition: transform 2s; }
+  #standby .time { font-size: 150px; font-weight: 800; letter-spacing: -.03em; line-height: 1; color: rgba(255,255,255,.82); }
+  #standby .sub { margin-top: 14px; font-size: 20px; font-weight: 700; color: rgba(255,255,255,.5); }
+  #standby .st { margin-top: 26px; font-size: 22px; font-weight: 800; color: var(--mint); }
+  #standby .st.amber { color: var(--amber); }
+
+  /* 토스트 */
+  #toast {
+    position: fixed; z-index: 5; left: 50%; top: max(18px, env(safe-area-inset-top)); transform: translate(-50%, -140%);
+    max-width: min(560px, 90vw); padding: 12px 18px; border-radius: 22px; font-weight: 800; font-size: 15px;
+    background: rgba(255,255,255,.94); color: #23265e; box-shadow: 0 18px 50px -12px rgba(8,10,40,.7);
+    transition: transform .45s cubic-bezier(.2,.9,.3,1.2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #toast.on { transform: translate(-50%, 0); }
+
+  /* 세로 화면 */
+  @media (orientation: portrait) {
+    .deck { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); grid-template-areas: "left right" "deck deck" "main main"; }
+    #right { max-height: 46vh; }
+    .clock .time { font-size: 76px; }
+  }
+  @media (max-width: 700px) {
+    .deck { display: flex; flex-direction: column; overflow-y: auto; height: auto; min-height: 100%; }
+    body { overflow: auto; }
+    #right { max-height: 420px; } #main .card { min-height: 420px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="sky" aria-hidden="true">
+  <svg viewBox="0 0 1200 600" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8f6aa6" stop-opacity=".75"/><stop offset="1" stop-color="#6b5596" stop-opacity=".9"/></linearGradient>
+      <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b4a8e"/><stop offset="1" stop-color="#3d3879"/></linearGradient>
+      <linearGradient id="m3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f3070"/><stop offset="1" stop-color="#1a1e4e"/></linearGradient>
+    </defs>
+    <path fill="url(#m1)" d="M0 250 C120 200 200 150 320 190 S520 120 640 170 S860 90 980 150 S1140 130 1200 110 V600 H0Z"/>
+    <path fill="url(#m2)" d="M0 360 C140 300 240 330 360 290 S560 250 700 310 S900 250 1040 300 S1160 280 1200 300 V600 H0Z"/>
+    <path fill="url(#m3)" d="M0 470 C160 410 280 450 420 420 S640 380 780 440 S1000 400 1200 450 V600 H0Z"/>
+  </svg>
+</div>
+
+<div class="deck">
+  <section class="col" id="left">
+    <div class="clock">
+      <div class="time num"><span id="hm">--:--</span><small id="ss">--</small></div>
+      <div class="date" id="date"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>AI 사용량</h2></div>
+      <div class="u-list" id="usageBody"></div>
+    </div>
+    <div class="card mac" id="mac"></div>
+  </section>
+
+  <section class="col" id="main">
+    <div class="card grow">
+      <div class="head"><h2>에이전트</h2><span id="counts"></span></div>
+      <div class="tabs" id="filters"></div>
+      <div class="list" id="sessions"></div>
+    </div>
+  </section>
+
+  <section class="col" id="right">
+    <div class="card grow">
+      <div class="head"><h2>알림</h2><span class="pill dim" id="evCount"></span><button class="pill" id="evClear" hidden>지우기</button></div>
+      <div class="list" id="events"></div>
+    </div>
+    <div class="card" id="slack"></div>
+  </section>
+  <section class="card" id="deck" hidden>
+    <div class="keys" id="keys"></div>
+    <button class="pill" id="editBtn" hidden>편집</button>
+  </section>
+</div>
+<div id="editor" hidden>
+  <div class="panel">
+    <h3>버튼 편집</h3>
+    <p>아이패드에서는 버튼을 누를 수만 있고, 버튼이 하는 일은 이 맥에서만 바꿀 수 있습니다.</p>
+    <div class="erows" id="erows"></div>
+    <div class="pfoot"><button id="eAdd" class="sp">+ 버튼 추가</button><button id="eCancel">취소</button><button id="eSave" class="primary">저장</button></div>
+  </div>
+</div>
+<div id="sheet" hidden><div class="panel"><div class="sh-head" id="shHead"></div><div class="sh-body" id="shBody"></div><div class="pfoot"><span class="sp"></span><button id="shClose">닫기</button></div></div></div>
+<div id="standby" hidden><div id="sbBox"><div class="time num" id="sbTime"></div><div class="sub" id="sbDate"></div><div class="st" id="sbState"></div></div></div>
+<div id="toast" role="status"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const logo = (f, full) => `<img src="/logos/${f}" alt=""${full ? ' class="full"' : ''}>`;
+const PROVIDERS = {
+  claude: { name: 'Claude', svg: logo('claude.svg') },
+  codex: { name: 'Codex', svg: logo('codex.svg') },
+  openbot: { name: 'OpenBot', svg: logo('openbot.png', true) },
+  agy: { name: 'agy', svg: logo('agy.svg') },
+};
+const STATE = { working: ['작업 중', 'mint'], waiting: ['입력 대기', 'amber'], idle: ['대기', 'dim'] };
+
+let data = null;
+let filter = 'all';
+let seenEvents = null;
+let freshIds = new Set();
+let sound = localStorage.sound !== 'off';
+let online = false;
+let audio = null;
+
+const ago = (t) => {
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return '방금';
+  if (s < 3600) return Math.floor(s / 60) + '분 전';
+  if (s < 86400) return Math.floor(s / 3600) + '시간 전';
+  return Math.floor(s / 86400) + '일 전';
+};
+const elapsed = (t) => {
+  const m = Math.floor(Math.max(0, Date.now() - t) / 60000);
+  return m < 1 ? '방금 시작' : m < 60 ? `${m}분째` : `${Math.floor(m / 60)}시간 ${m % 60}분째`;
+};
+const until = (t) => {
+  const m = Math.round((t - Date.now()) / 60000);
+  if (m <= 0) return '곧 초기화';
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  return (d ? `${d}일 ${h}시간` : h ? `${h}시간 ${mm}분` : `${mm}분`) + ' 후 초기화';
+};
+const icon = (p, state, small) => `<div class="ico${small ? ' sm' : ''}">${PROVIDERS[p].svg}${state ? `<u class="${state}"></u>` : ''}</div>`;
+
+function tickClock() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  $('hm').textContent = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  $('ss').textContent = p(d.getSeconds());
+  const date = d.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
+  const w = data && data.weather;
+  $('date').textContent = date + (w ? ` · ${w.name} ${w.icon} ${w.temp}° ${w.text}` : '');
+  tickTimers();
+  // 대기 화면: 5분 동안 터치가 없으면 어두운 시계 화면으로 바꾼다
+  if (standbyOn && $('standby').hidden && Date.now() - lastTouch > 5 * 60000 && $('sheet').hidden && $('editor').hidden) $('standby').hidden = false;
+  if (!$('standby').hidden) {
+    $('sbTime').textContent = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    $('sbDate').textContent = date + (w ? ` · ${w.icon} ${w.temp}°` : '');
+    const ss = (data && data.sessions) || [], nw = ss.filter((x) => x.state === 'working').length, nq = ss.filter((x) => x.state === 'waiting').length;
+    $('sbState').textContent = nq ? `입력 대기 ${nq} · 작업 ${nw}` : nw ? `작업 중 ${nw}` : '모든 작업 완료';
+    $('sbState').className = 'st' + (nq ? ' amber' : '');
+    if (d.getSeconds() === 0) $('sbBox').style.transform = `translate(${Math.round(Math.random() * 80 - 40)}px, ${Math.round(Math.random() * 80 - 40)}px)`; // 화면 잔상 방지
+  }
+}
+let lastTouch = Date.now();
+let standbyOn = localStorage.standby !== 'off';
+const wake = () => { lastTouch = Date.now(); $('standby').hidden = true; };
+['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, wake, true));
+
+// 집중 타이머 버튼
+const timers = JSON.parse(localStorage.timers || '{}'); // id → 끝나는 시각
+const mmss = (ms) => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+function tickTimers() {
+  document.querySelectorAll('.key[data-timer]').forEach((el) => {
+    const end = timers[el.dataset.key], total = (Number(el.dataset.timer) || 25) * 60000;
+    if (end && end <= Date.now()) {
+      delete timers[el.dataset.key]; localStorage.timers = JSON.stringify(timers);
+      wake(); toast(`${el.querySelector('.kl').textContent} 타이머가 끝났습니다`); chime(); setTimeout(chime, 500);
+    }
+    const on = !!timers[el.dataset.key];
+    el.classList.toggle('running', on);
+    el.querySelector('.kt').textContent = mmss(on ? timers[el.dataset.key] - Date.now() : total);
+  });
+}
+
+function renderUsage() {
+  const list = data.usage || [];
+  $('usageBody').innerHTML = list.length ? list.map((u) =>
+    `<div class="well u"><div class="u-top"><div class="ico">${PROVIDERS[u.id].svg}</div>${esc(u.name)}${u.plan ? `<span class="plan">${esc(u.plan)}</span>` : ''}` +
+    (u.live ? `<span class="livep"><i></i>작업 <span class="num">${u.live}</span></span>` : u.asOf ? `<span class="asof">${ago(u.asOf)} 기준</span>` : '') + `</div>` +
+    u.bars.map((b) => `<div class="bar-row"><span class="lab">${esc(b.label)}</span><div class="bar${b.pct >= 80 ? ' hot' : ''}"><span style="width:${Math.min(100, b.pct)}%"></span></div><span class="pct num">${Math.round(b.pct)}%</span>${b.sub ? `<span class="reset">${esc(b.sub)}</span>` : b.resetAt ? `<span class="reset">${until(b.resetAt)}</span>` : ''}</div>`).join('') +
+    (u.stats.length ? `<div class="stats">${u.stats.map((s) => `<div class="stat"><span class="v num">${esc(s.value)}</span><span class="k">${esc(s.label)}</span></div>`).join('')}</div>` : '') +
+    `</div>`).join('') : '<div class="empty">사용량 정보가 없습니다</div>';
+}
+
+function renderSessions() {
+  const all = data.sessions || [];
+  const n = (st) => all.filter((s) => s.state === st).length;
+  $('counts').innerHTML = `<span class="pill mint">작업 <span class="num">${n('working')}</span></span> ` +
+    (n('waiting') ? `<span class="pill amber">입력 대기 <span class="num">${n('waiting')}</span></span> ` : '') +
+    `<span class="pill dim">대기 <span class="num">${n('idle')}</span></span>`;
+  $('filters').innerHTML = `<button class="tab" data-f="all" aria-pressed="${filter === 'all'}">전체 <b class="num">${all.length}</b></button>` +
+    Object.entries(PROVIDERS).map(([id, p]) => `<button class="tab" data-f="${id}" aria-pressed="${filter === id}">${p.name} <b class="num">${all.filter((s) => s.provider === id).length}</b></button>`).join('');
+  const rows = all.filter((s) => filter === 'all' || s.provider === filter);
+  $('sessions').innerHTML = rows.length ? rows.map((s) => {
+    const [label, tone] = STATE[s.state];
+    const live = s.state !== 'idle';
+    return `<div class="well row${live ? ' live' : ''}" data-id="${esc(s.id)}">${icon(s.provider, s.state)}
+      <div style="min-width:0"><div class="t">${esc(s.title)}</div>
+        ${live && s.request ? `<div class="ln"><em>요청</em><span>${esc(s.request)}</span></div>` : ''}
+        ${s.summary ? `<div class="ln sum"><em>요약</em><span>${esc(s.summary)}</span></div>` : ''}
+        <div class="meta">${esc([s.app, s.project, s.model].filter(Boolean).join(' · '))}</div></div>
+      <div class="side"><span class="pill ${tone}">${label}</span><span class="ago">${s.state === 'working' && s.since ? elapsed(s.since) : ago(s.updatedAt)}</span></div></div>`;
+  }).join('') : '<div class="empty">표시할 세션이 없습니다</div>';
+}
+
+function renderEvents() {
+  const evs = data.events || [];
+  const dayStart = new Date(new Date().toDateString()).getTime();
+  const doneToday = evs.filter((e) => e.kind === 'done' && e.at >= dayStart).length;
+  $('evClear').hidden = !evs.length;
+  $('evCount').textContent = evs.length ? `오늘 완료 ${doneToday}` : '';
+  $('evCount').style.display = evs.length ? '' : 'none';
+  $('events').innerHTML = evs.length ? evs.map((e) =>
+    `<div class="well ev ${e.kind}${freshIds.has(e.id) ? ' fresh' : ''}">${icon(e.provider, '', true)}<div style="min-width:0">
+      <div class="top"><b>${e.kind === 'done' ? '완료' : '입력 대기'}</b>${esc(PROVIDERS[e.provider].name)}${e.project ? ' · ' + esc(e.project) : ''}<span>${ago(e.at)}</span></div>
+      <div class="t">${esc(e.title)}</div>${e.text ? `<div class="x">${esc(e.text)}</div>` : ''}</div></div>`).join('')
+    : '<div class="empty">아직 알림이 없습니다.<br>작업이 끝나면 여기에 표시됩니다.</div>';
+}
+
+function renderSlack() {
+  const s = data.slack || {};
+  const status = s.error ? `<span class="pill amber">오류</span>` : s.webhook || s.reading ? `<span class="pill mint">연결됨</span>` : `<span class="pill dim">미연결</span>`;
+  let body;
+  if (s.error) body = `<div class="note">${esc(s.error)}</div>`;
+  else if (!s.webhook && !s.reading) body = `<div class="note">config.json의 slack.webhookUrl에 Webhook 주소를 넣으면 완료·입력 대기 알림이 Slack으로 전송됩니다.</div>`;
+  else body = (s.webhook ? `<div class="note">완료 알림 전송 켜짐 · 이번 실행에서 <span class="num">${s.sent}</span>건 전송</div>` : '') +
+    (s.messages || []).slice(0, 3).map((m) => `<div class="slack-msg"><b>#${esc(m.channel)}</b> ${esc(m.text)}</div>`).join('');
+  $('slack').innerHTML = `<div class="head" style="margin-bottom:4px"><h2>Slack</h2>${status}</div>${body}`;
+}
+
+function renderMac() {
+  const m = (data && data.mac) || {};
+  $('mac').innerHTML = `<span class="dot${online ? '' : ' off'}"></span><span class="host">${online ? esc(m.host || 'Mac') : '연결 끊김'}</span>` +
+    `<span class="pill">CPU <span class="num">${m.cpu ?? 0}%</span></span>` +
+    (m.battery != null ? `<span class="pill">${m.charging ? '충전' : '배터리'} <span class="num">${m.battery}%</span></span>` : '') +
+    `<button class="pill" id="soundBtn">소리 ${sound ? '켬' : '끔'}</button><button class="pill" id="sbBtn">대기화면 ${standbyOn ? '켬' : '끔'}</button>`;
+}
+
+let deckSig = '';
+function renderDeck() {
+  const list = data.deck || [];
+  const sig = JSON.stringify(list);
+  if (sig === deckSig) return; // 누르는 도중에 버튼이 다시 그려지지 않게
+  deckSig = sig;
+  $('deck').hidden = !list.length && $('editBtn').hidden;
+  const rows = Math.ceil(list.length / 10) || 1;
+  $('keys').style.gridTemplateColumns = `repeat(${Math.ceil(list.length / rows) || 1}, minmax(0, 1fr))`;
+  $('keys').innerHTML = list.map((b) => b.type === 'timer'
+    ? `<button class="key c-${esc(b.color)}" data-key="${esc(b.id)}" data-timer="${esc(b.value)}"><span class="kt num"></span><span class="kl">${esc(b.label)}</span></button>`
+    : `<button class="key c-${esc(b.color)}" data-key="${esc(b.id)}"><span class="ki">${esc(b.icon)}</span><span class="kl">${esc(b.label)}</span></button>`).join('');
+  tickTimers();
+}
+function openSheet(id) {
+  const s = (data.sessions || []).find((x) => x.id === id);
+  if (!s) return;
+  const [label, tone] = STATE[s.state];
+  $('shHead').innerHTML = `${icon(s.provider, s.state)}<div class="t">${esc(s.title)}<div class="meta">${esc([s.app, s.project, s.model].filter(Boolean).join(' · '))}</div></div><span class="pill ${tone}">${label}</span>`;
+  $('shBody').innerHTML = (s.request ? `<h4>요청</h4><div>${esc(s.request)}</div>` : '') + (s.summary ? `<h4>마지막 응답</h4><div>${esc(s.summary)}</div>` : '') +
+    `<h4>시간</h4><div>${s.state === 'working' && s.since ? elapsed(s.since) + ' 작업 중' : ago(s.updatedAt) + ' 마지막 활동'}</div>`;
+  $('sheet').hidden = false;
+}
+async function pressKey(el) {
+  const b = (data.deck || []).find((x) => x.id === el.dataset.key);
+  if (!b || el.classList.contains('busy')) return;
+  if (b.type === 'ipad') { window.open(b.value, '_blank'); return; }
+  if (b.type === 'timer') { // 누르면 시작, 다시 누르면 취소
+    if (timers[b.id]) delete timers[b.id]; else timers[b.id] = Date.now() + (Number(b.value) || 25) * 60000;
+    localStorage.timers = JSON.stringify(timers); tickTimers(); return;
+  }
+  el.classList.add('busy');
+  let r;
+  try {
+    const res = await fetch('/api/deck/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: b.id }) });
+    r = await res.json();
+  } catch { r = { ok: false, message: '맥에 연결할 수 없습니다' }; }
+  el.classList.remove('busy');
+  el.classList.add(r.ok ? 'ok' : 'fail');
+  setTimeout(() => el.classList.remove('ok', 'fail'), 900);
+  if (!r.ok) toast(`${b.label} 실패 · ${r.message || ''}`);
+}
+
+// 버튼 편집 (맥에서 연 화면에서만 서버가 허용한다)
+const TYPE_LABEL = { timer: '집중 타이머', app: '맥 앱 열기', url: '맥에서 주소 열기', shortcut: '단축어 실행', shell: '명령 실행', 'vol-up': '볼륨 올리기', 'vol-down': '볼륨 내리기', mute: '음소거', ipad: '아이패드에서 주소 열기' };
+const TYPE_HINT = { timer: '분 (예: 25)', app: '앱 이름 (예: Slack)', url: 'https://…', shortcut: '단축어 이름', shell: '터미널 명령', ipad: 'https://… 또는 앱 주소' };
+const COLOR_LABEL = { mint: '민트', blue: '파랑', violet: '보라', pink: '분홍', amber: '노랑', coral: '코랄' };
+let draft = [];
+function renderEditor() {
+  $('erows').innerHTML = draft.map((b, i) => `<div class="erow" data-i="${i}">
+    <input data-k="icon" value="${esc(b.icon)}" placeholder="🙂" aria-label="아이콘">
+    <input data-k="label" value="${esc(b.label)}" placeholder="이름" aria-label="이름">
+    <select data-k="color" aria-label="색">${Object.entries(COLOR_LABEL).map(([k, v]) => `<option value="${k}"${k === b.color ? ' selected' : ''}>${v}</option>`).join('')}</select>
+    <select data-k="type" aria-label="동작">${Object.entries(TYPE_LABEL).map(([k, v]) => `<option value="${k}"${k === b.type ? ' selected' : ''}>${v}</option>`).join('')}</select>
+    <input data-k="value" value="${esc(b.value)}" placeholder="${esc(TYPE_HINT[b.type] || '')}" ${TYPE_HINT[b.type] ? '' : 'disabled'} aria-label="값">
+    <span class="mv"><button data-mv="-1" aria-label="위로">↑</button><button data-mv="1" aria-label="아래로">↓</button><button data-del aria-label="삭제">삭제</button></span></div>`).join('')
+    || '<div class="empty">버튼이 없습니다. 아래에서 추가하세요.</div>';
+}
+async function openEditor() {
+  const r = await fetch('/api/deck').then((x) => x.json());
+  draft = r.buttons.map((b) => ({ ...b }));
+  renderEditor();
+  $('editor').hidden = false;
+}
+$('editor').addEventListener('input', (e) => {
+  const row = e.target.closest('.erow'); if (!row || !e.target.dataset.k) return;
+  draft[row.dataset.i][e.target.dataset.k] = e.target.value;
+  if (e.target.dataset.k === 'type') renderEditor();
+});
+$('editor').addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const row = b.closest('.erow'), i = row ? Number(row.dataset.i) : -1;
+  if (b.dataset.mv) { const j = i + Number(b.dataset.mv); if (j >= 0 && j < draft.length) { [draft[i], draft[j]] = [draft[j], draft[i]]; renderEditor(); } }
+  else if ('del' in b.dataset) { draft.splice(i, 1); renderEditor(); }
+  else if (b.id === 'eAdd') { draft.push({ id: '', label: '새 버튼', icon: '⭐️', color: 'mint', type: 'app', value: '' }); renderEditor(); $('erows').scrollTop = 1e6; }
+  else if (b.id === 'eCancel') $('editor').hidden = true;
+  else if (b.id === 'eSave') {
+    const r = await fetch('/api/deck', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ buttons: draft }) }).then((x) => x.json());
+    if (r.ok) $('editor').hidden = true; else toast('저장 실패 · ' + (r.message || ''));
+  }
+});
+fetch('/api/deck').then((r) => { if (r.ok) { $('editBtn').hidden = false; $('deck').hidden = false; } }).catch(() => {});
+
+function render() { if (!data) return; renderUsage(); renderSessions(); renderEvents(); renderSlack(); renderMac(); renderDeck(); }
+
+function chime() {
+  if (!sound || !audio) return;
+  const t = audio.currentTime;
+  [880, 1318.5].forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0, t + i * .14); g.gain.linearRampToValueAtTime(.18, t + i * .14 + .02); g.gain.exponentialRampToValueAtTime(.001, t + i * .14 + .7);
+    o.connect(g).connect(audio.destination); o.start(t + i * .14); o.stop(t + i * .14 + .75);
+  });
+}
+let toastTimer;
+function toast(text) {
+  const el = $('toast'); el.textContent = text; el.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 6000);
+}
+
+function onState(next) {
+  data = next;
+  const ids = new Set((next.events || []).map((e) => e.id));
+  if (seenEvents) {
+    const fresh = next.events.filter((e) => !seenEvents.has(e.id));
+    if (fresh.length) {
+      freshIds = new Set(fresh.map((e) => e.id));
+      const e = fresh[0];
+      if (e.kind === 'waiting') wake();
+      toast(`${e.kind === 'done' ? '완료' : '입력 대기'} · ${PROVIDERS[e.provider].name} · ${e.title}`);
+      chime();
+      $('events').scrollTop = 0;
+    }
+  }
+  seenEvents = ids;
+  render();
+  freshIds = new Set();
+}
+
+function connect() {
+  const es = new EventSource('/api/stream');
+  es.onopen = () => { online = true; renderMac(); };
+  es.onmessage = (m) => { online = true; onState(JSON.parse(m.data)); };
+  es.onerror = () => { online = false; renderMac(); };
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {} }
+  lockScreenOn();
+  if (e.target.id === 'sheet') $('sheet').hidden = true;
+  const row = e.target.closest('.row[data-id]');
+  if (row) return openSheet(row.dataset.id);
+  if (!b) return;
+  if (b.id === 'shClose') $('sheet').hidden = true;
+  else if (b.id === 'evClear') fetch('/api/events/clear', { method: 'POST' });
+  else if (b.id === 'sbBtn') { standbyOn = !standbyOn; localStorage.standby = standbyOn ? 'on' : 'off'; renderMac(); }
+  else if (b.dataset.key) pressKey(b);
+  else if (b.id === 'editBtn') openEditor();
+  else if (b.dataset.f) { filter = b.dataset.f; renderSessions(); $('sessions').scrollTop = 0; }
+  else if (b.id === 'soundBtn') { sound = !sound; localStorage.sound = sound ? 'on' : 'off'; renderMac(); if (sound) chime(); }
+});
+
+// 화면이 꺼지지 않게 유지 (첫 터치 뒤부터 동작)
+let wakeLock = null;
+async function lockScreenOn() {
+  if (wakeLock || !('wakeLock' in navigator)) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') lockScreenOn(); });
+
+tickClock(); setInterval(tickClock, 1000);
+setInterval(render, 20000);
+connect();
+</script>
+</body>
+</html>

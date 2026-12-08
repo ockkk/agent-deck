@@ -1,0 +1,5 @@
+# 기기별 설정과 개인 데이터 (접속 토큰, 세션 알림 기록, 버튼 명령)
+config.json
+deck.json
+data/
+.DS_Store

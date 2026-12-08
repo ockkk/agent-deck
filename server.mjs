@@ -1,0 +1,681 @@
+// Agent Deck — 이 맥의 Claude / Codex / OpenBot / agy 세션을 읽어 아이패드 대시보드로 보여주는 서버.
+// 읽기 전용이고 외부 패키지가 필요 없다 (Node 22.5+ 의 node:sqlite 사용).
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const HOME = os.homedir();
+const DATA = path.join(ROOT, 'data');
+fs.mkdirSync(DATA, { recursive: true });
+
+// ---------- 설정 ----------
+const CONFIG_PATH = path.join(ROOT, 'config.json');
+const DEFAULTS = {
+  port: 8787,
+  token: '',
+  idleHours: 12, // 이 시간 안에 움직인 대기 세션까지 목록에 표시
+  // Claude·agy 는 실제 한도를 로컬에 남기지 않아, 아래 예산 대비 사용량으로 막대를 그린다.
+  budgets: { claudeFiveHourOutput: 0, claudeWeekOutput: 0, agyDaySteps: 0, agyWeekSteps: 0 },
+  weather: { name: '서울', lat: 37.5665, lon: 126.978 }, // lat 을 null 로 두면 날씨를 가져오지 않는다
+  slack: {
+    webhookUrl: '', // 완료·입력 대기 알림을 보낼 Incoming Webhook
+    notifyOn: ['done', 'waiting'],
+    botToken: '', // 채널 최근 글을 대시보드에 표시할 때만 필요 (channels:history 권한)
+    channels: [], // [{ "id": "C0123456", "name": "dev" }]
+  },
+};
+function loadConfig() {
+  let user = {};
+  try { user = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch {}
+  const cfg = { ...DEFAULTS, ...user, slack: { ...DEFAULTS.slack, ...(user.slack || {}) }, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) } };
+  if (!cfg.token) {
+    cfg.token = crypto.randomBytes(12).toString('hex');
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  }
+  return cfg;
+}
+let config = loadConfig();
+fs.watchFile(CONFIG_PATH, { interval: 2000 }, () => { config = loadConfig(); });
+
+// ---------- 공통 도구 ----------
+const clip = (s, n = 500) => {
+  s = String(s || '').replace(/\*\*|`|^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+};
+const readJson = (p, fallback = null) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
+const statOf = (p) => { try { return fs.statSync(p); } catch { return null; } };
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const projectName = (cwd) => {
+  if (!cwd) return '';
+  if (cwd.includes('/scratch-workspaces/')) return '폴더 없음';
+  if (cwd.includes('/.openmausbot/') || cwd.includes('/OpenBot/')) return 'OpenBot';
+  if (cwd.startsWith('/var/folders/') || cwd.startsWith('/private/tmp') || cwd.startsWith('/tmp')) return 'tmp';
+  return path.basename(cwd) || cwd;
+};
+
+// 파일 끝부분의 JSON 줄들을 읽는다. (mtime,size) 가 같으면 캐시를 돌려준다.
+const tailCache = new Map();
+function tailJsonLines(file, bytes, key = '') {
+  const st = statOf(file);
+  if (!st) return { lines: [], mtime: 0 };
+  const ck = file + '|' + key;
+  const hit = tailCache.get(ck);
+  if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit;
+  const start = Math.max(0, st.size - bytes);
+  const buf = Buffer.alloc(st.size - start);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, buf, 0, buf.length, start); } finally { fs.closeSync(fd); }
+  const parts = buf.toString('utf8').split('\n');
+  if (start > 0) parts.shift();
+  const lines = [];
+  for (const p of parts) { if (p) { try { lines.push(JSON.parse(p)); } catch {} } }
+  const out = { lines, mtime: st.mtimeMs, size: st.size };
+  tailCache.set(ck, out);
+  if (tailCache.size > 400) tailCache.delete(tailCache.keys().next().value);
+  return out;
+}
+
+const dbs = new Map();
+function query(file, sql, ...params) {
+  if (!statOf(file)) return [];
+  try {
+    let db = dbs.get(file);
+    if (!db) { db = new DatabaseSync(file, { readOnly: true }); dbs.set(file, db); }
+    return db.prepare(sql).all(...params);
+  } catch (e) {
+    try { dbs.get(file)?.close(); } catch {}
+    dbs.delete(file);
+    return [];
+  }
+}
+
+// ---------- Claude Code ----------
+const CLAUDE = path.join(HOME, '.claude');
+function claudeText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  if (content.some((b) => b.type === 'tool_result')) return '';
+  return content.filter((b) => b.type === 'text' && !/^\s*</.test(b.text)).map((b) => b.text).join(' ');
+}
+function claudeTranscript(cwd, sessionId) {
+  const file = path.join(CLAUDE, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), sessionId + '.jsonl');
+  const { lines } = tailJsonLines(file, 1_500_000);
+  let request = '', summary = '', model = '';
+  for (let i = lines.length - 1; i >= 0 && !(request && summary); i--) {
+    const l = lines[i];
+    if (l.isSidechain || l.isMeta) continue;
+    if (l.type === 'assistant' && !summary) {
+      summary = clip(claudeText(l.message?.content));
+      model = model || l.message?.model || '';
+    } else if (l.type === 'user' && !request) {
+      const t = claudeText(l.message?.content).trim();
+      if (t && !t.startsWith('<')) request = clip(t);
+    }
+  }
+  return { request, summary, model };
+}
+function collectClaude() {
+  const dir = path.join(CLAUDE, 'sessions');
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch {}
+  const out = [];
+  for (const f of files) {
+    const s = readJson(path.join(dir, f));
+    if (!s || !s.sessionId || !pidAlive(s.pid)) continue;
+    const raw = String(s.status || 'idle');
+    const state = raw === 'busy' ? 'working' : /wait|permission|block|ask/.test(raw) ? 'waiting' : 'idle';
+    const t = claudeTranscript(s.cwd || '', s.sessionId);
+    out.push({
+      id: 'claude:' + s.sessionId, provider: 'claude', app: 'Claude Code',
+      title: s.name || projectName(s.cwd), project: projectName(s.cwd), state,
+      updatedAt: s.statusUpdatedAt || s.updatedAt || s.startedAt,
+      request: t.request, summary: t.summary, model: t.model,
+    });
+  }
+  return out;
+}
+
+// 최근 7일 토큰: 대화 기록을 이어 읽어 시간 단위로 합산한다.
+const HOUR = 3600_000;
+const claudeTok = { files: new Map(), seen: new Set(), hours: new Map(), ready: false, busy: false };
+async function scanClaudeTokens() {
+  if (claudeTok.busy) return;
+  claudeTok.busy = true;
+  try {
+    const since = Date.now() - 7 * 24 * HOUR;
+    const base = path.join(CLAUDE, 'projects');
+    let dirs = [];
+    try { dirs = fs.readdirSync(base); } catch {}
+    for (const d of dirs) {
+      let names = [];
+      try { names = fs.readdirSync(path.join(base, d)); } catch { continue; }
+      for (const n of names) {
+        if (!n.endsWith('.jsonl')) continue;
+        const file = path.join(base, d, n);
+        const st = statOf(file);
+        if (!st || st.mtimeMs < since) continue;
+        let f = claudeTok.files.get(file);
+        if (!f) { f = { off: 0, carry: '', dec: new StringDecoder('utf8') }; claudeTok.files.set(file, f); }
+        if (st.size < f.off) { f.off = 0; f.carry = ''; }
+        if (st.size === f.off) continue;
+        const fd = fs.openSync(file, 'r');
+        const buf = Buffer.alloc(1 << 20);
+        try {
+          while (f.off < st.size) {
+            const got = fs.readSync(fd, buf, 0, buf.length, f.off);
+            if (!got) break;
+            f.off += got;
+            const parts = (f.carry + f.dec.write(buf.subarray(0, got))).split('\n');
+            f.carry = parts.pop();
+            for (const line of parts) {
+              if (!line.includes('"usage"') || !line.includes('"assistant"')) continue;
+              let j; try { j = JSON.parse(line); } catch { continue; }
+              const u = j.message?.usage;
+              const at = Date.parse(j.timestamp);
+              if (!u || j.type !== 'assistant' || !(at >= since)) continue;
+              const id = j.message.id || j.uuid;
+              if (claudeTok.seen.has(id)) continue;
+              claudeTok.seen.add(id);
+              const k = Math.floor(at / HOUR) * HOUR;
+              const h = claudeTok.hours.get(k) || { out: 0, inp: 0, msgs: 0 };
+              h.out += u.output_tokens || 0;
+              h.inp += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+              h.msgs++;
+              claudeTok.hours.set(k, h);
+            }
+            await new Promise((r) => setImmediate(r)); // 큰 파일을 읽는 동안에도 화면 응답이 멈추지 않게
+          }
+        } finally { fs.closeSync(fd); }
+      }
+    }
+    for (const k of claudeTok.hours.keys()) if (k < since - HOUR) claudeTok.hours.delete(k);
+    claudeTok.ready = true;
+  } finally { claudeTok.busy = false; }
+}
+function claudeSum(from) {
+  const r = { out: 0, inp: 0, msgs: 0 };
+  for (const [k, h] of claudeTok.hours) if (k + HOUR > from) { r.out += h.out; r.inp += h.inp; r.msgs += h.msgs; }
+  return r;
+}
+// 지난 7일 중 가장 많이 쓴 5시간 구간의 출력 토큰
+function claudePeak5h() {
+  let peak = 0;
+  for (const k of claudeTok.hours.keys()) {
+    let sum = 0;
+    for (let i = 0; i < 5; i++) sum += claudeTok.hours.get(k + i * HOUR)?.out || 0;
+    peak = Math.max(peak, sum);
+  }
+  return peak;
+}
+
+// ---------- Codex ----------
+const CODEX = path.join(HOME, '.codex');
+function codexTail(file) {
+  const { lines, mtime } = tailJsonLines(file, 300_000);
+  let running = null, summary = '', limits = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i], p = l.payload || {};
+    if (l.type !== 'event_msg') continue;
+    if (running === null && (p.type === 'task_started' || p.type === 'task_complete' || p.type === 'turn_aborted')) {
+      running = p.type === 'task_started';
+      if (p.type === 'task_complete') summary = clip(p.last_agent_message);
+    }
+    if (!limits && p.type === 'token_count' && p.rate_limits) limits = { ...p.rate_limits, at: Date.parse(l.timestamp) || mtime };
+    if (running !== null && limits) break;
+  }
+  return { running: !!running, summary, limits, mtime };
+}
+let codexLimits = null;
+function collectCodex() {
+  const rows = query(path.join(CODEX, 'state_5.sqlite'),
+    `select id, rollout_path, cwd, coalesce(nullif(name,''), title) as title, first_user_message as req,
+            model, tokens_used, coalesce(updated_at_ms, updated_at*1000) as ts
+       from threads where archived = 0 and source not like '%subagent%'
+      order by ts desc limit 20`);
+  const out = [];
+  let newest = null;
+  for (const r of rows) {
+    const t = codexTail(r.rollout_path);
+    if (t.limits && (!newest || t.limits.at > newest.at)) newest = t.limits;
+    const live = t.running && Date.now() - t.mtime < 30 * 60_000;
+    out.push({
+      id: 'codex:' + r.id, provider: 'codex', app: 'Codex',
+      title: clip(r.title, 80) || '제목 없음', project: projectName(r.cwd), state: live ? 'working' : 'idle',
+      updatedAt: Math.max(Number(r.ts) || 0, live ? t.mtime : 0),
+      request: /^\s*[<#]/.test(r.req || '') ? '' : clip(r.req), summary: t.summary, model: r.model || '', tokens: Number(r.tokens_used) || 0,
+    });
+  }
+  if (newest) codexLimits = newest;
+  return out;
+}
+
+// ---------- OpenBot ----------
+const OPENBOT = path.join(HOME, '.openmausbot');
+function openbotTail(threadId) {
+  const { lines, mtime } = tailJsonLines(path.join(OPENBOT, 'events', threadId + '.ndjson'), 120_000);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i].type;
+    if (t === 'turn.wait_started') return { state: 'waiting', mtime };
+    if (t === 'turn.started' || t === 'turn.wait_ended') return { state: 'working', mtime };
+    if (t === 'turn.completed' || t === 'runtime.error') return { state: 'idle', mtime, failed: t === 'runtime.error' || lines[i].ok === false };
+  }
+  return { state: 'idle', mtime };
+}
+function collectOpenBot() {
+  const bots = readJson(path.join(OPENBOT, 'bots.json'), []);
+  const out = [];
+  for (const b of Array.isArray(bots) ? bots : []) {
+    for (const t of b.tasks || []) {
+      if (!t.threadId) continue;
+      const ev = openbotTail(t.threadId);
+      const live = ev.state !== 'idle' && Date.now() - ev.mtime < 30 * 60_000;
+      out.push({
+        id: 'openbot:' + t.threadId, provider: 'openbot', app: 'OpenBot',
+        title: clip(t.title, 80) || b.name || '봇', project: b.name || '', state: live ? ev.state : 'idle',
+        updatedAt: Math.max(Number(t.updatedAt) || 0, ev.mtime || 0),
+        request: '', summary: ev.failed ? '마지막 실행이 오류로 끝났습니다.' : '',
+        model: t.modelSelection?.model || b.modelSelection?.model || '',
+      });
+    }
+  }
+  return out;
+}
+// ---------- agy (Antigravity) ----------
+const AGY_DIRS = ['antigravity-acp', 'antigravity-cli'].map((d) => path.join(HOME, '.gemini', d));
+const agyTime = (s) => Date.parse(String(s || '').replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1')) || 0;
+function collectAgy() {
+  const out = [];
+  for (const dir of AGY_DIRS) {
+    const rows = query(path.join(dir, 'conversation_summaries.db'),
+      `select conversation_id as id, title, preview, status, step_count, last_modified_time as ts, workspace_uris as ws, killed
+         from conversation_summaries where title not like '{%' and step_count > 2 order by last_modified_time desc limit 20`);
+    for (const r of rows) {
+      let ws = '';
+      try { ws = decodeURIComponent(String(JSON.parse(r.ws || '[]')[0] || '').replace('file://', '')); } catch {}
+      const st = String(r.status || '');
+      const state = /WAIT|BLOCK|PENDING/.test(st) ? 'waiting' : st && !/IDLE|DONE|CANCEL|ERROR|UNSPECIFIED/.test(st) && !r.killed ? 'working' : 'idle';
+      out.push({
+        id: 'agy:' + r.id, provider: 'agy', app: 'Antigravity',
+        title: clip(r.title, 80) || '제목 없음', project: projectName(ws), state, updatedAt: agyTime(r.ts),
+        request: '', summary: /^\s*[{[]/.test(r.preview || '') || r.preview === r.title ? '' : clip(r.preview), model: '', steps: r.step_count,
+      });
+    }
+  }
+  return out;
+}
+function agyUsage() {
+  const days = new Map(); // 로컬 날짜 → { convs, steps }
+  for (const dir of AGY_DIRS) {
+    const rows = query(path.join(dir, 'conversation_summaries.db'),
+      `select last_modified_time as ts, step_count as steps from conversation_summaries where title not like '{%' and step_count > 2 order by last_modified_time desc limit 400`);
+    for (const r of rows) {
+      const at = agyTime(r.ts);
+      if (Date.now() - at > 7 * 24 * 3600_000) continue;
+      const k = new Date(at).toDateString();
+      const d = days.get(k) || { convs: 0, steps: 0 };
+      d.convs++; d.steps += Number(r.steps) || 0;
+      days.set(k, d);
+    }
+  }
+  const today = days.get(new Date().toDateString()) || { convs: 0, steps: 0 };
+  let peak = 0, week = 0;
+  for (const d of days.values()) { peak = Math.max(peak, d.steps); week += d.steps; }
+  return { ...today, peak, week };
+}
+
+// ---------- 사용량 ----------
+const CLAUDE_LIMITS_PATH = path.join(DATA, 'claude-limits.json');
+let claudeLimits = readJson(CLAUDE_LIMITS_PATH);
+const windowLabel = (min) => (min <= 300 ? '5시간' : min <= 1440 ? '하루' : min <= 10080 ? '주간' : '월간');
+const fmtTok = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n));
+function buildUsage(sessions) {
+  const live = (p) => sessions.filter((s) => s.provider === p && s.state !== 'idle').length;
+  const usage = [];
+
+  const cl = { id: 'claude', name: 'Claude', plan: '', bars: [], stats: [], note: '' };
+  if (claudeLimits && Date.now() - claudeLimits.at < 6 * 3600_000) {
+    for (const [k, label] of [['five_hour', '5시간'], ['seven_day', '주간']]) {
+      const w = claudeLimits.rate_limits?.[k];
+      if (w && w.used_percentage != null) cl.bars.push({ label, pct: Number(w.used_percentage), resetAt: w.resets_at ? Number(w.resets_at) * 1000 : 0 });
+    }
+  }
+  const dayStart = new Date(new Date().toDateString()).getTime();
+  const today = claudeSum(dayStart);
+  if (!cl.bars.length && claudeTok.ready) {
+    // 실제 한도 값이 없으면 예산(설정값) 또는 최근 7일 최고치 대비로 그린다.
+    const B = config.budgets;
+    const five = claudeSum(Date.now() - 4 * HOUR).out;
+    const fiveMax = B.claudeFiveHourOutput || claudePeak5h();
+    if (fiveMax) cl.bars.push({ label: '5시간', pct: 100 * five / fiveMax, sub: `${fmtTok(five)} / ${B.claudeFiveHourOutput ? '예산' : '7일 최고'} ${fmtTok(fiveMax)}` });
+    if (B.claudeWeekOutput) {
+      const week = claudeSum(0).out;
+      cl.bars.push({ label: '주간', pct: 100 * week / B.claudeWeekOutput, sub: `${fmtTok(week)} / 예산 ${fmtTok(B.claudeWeekOutput)}` });
+    } else {
+      const byDay = new Map();
+      for (const [k, h] of claudeTok.hours) { const d = new Date(k).toDateString(); byDay.set(d, (byDay.get(d) || 0) + h.out); }
+      const dayMax = Math.max(0, ...byDay.values());
+      if (dayMax) cl.bars.push({ label: '오늘', pct: 100 * today.out / dayMax, sub: `${fmtTok(today.out)} / 7일 최고 ${fmtTok(dayMax)}` });
+    }
+  }
+  cl.stats.push({ label: '오늘 출력', value: fmtTok(today.out) }, { label: '오늘 입력', value: fmtTok(today.inp) }, { label: '응답', value: String(today.msgs) });
+  usage.push(cl);
+
+  const cx = { id: 'codex', name: 'Codex', plan: '', bars: [], stats: [], note: '' };
+  if (codexLimits) {
+    cx.plan = codexLimits.plan_type || '';
+    for (const k of ['primary', 'secondary']) {
+      const w = codexLimits[k];
+      if (w) cx.bars.push({ label: windowLabel(w.window_minutes), pct: Number(w.used_percent) || 0, resetAt: (w.resets_at || 0) * 1000 });
+    }
+    const bal = Number(codexLimits.credits?.balance);
+    if (codexLimits.credits?.has_credits && Number.isFinite(bal)) cx.stats.push({ label: '크레딧', value: Math.round(bal).toLocaleString('en-US') });
+    cx.asOf = codexLimits.at;
+  } else cx.note = '최근 Codex 실행 기록에서 한도를 찾지 못했습니다.';
+  usage.push(cx);
+
+  const ag = agyUsage();
+  const agBars = [];
+  const B = config.budgets;
+  const agDayMax = B.agyDaySteps || ag.peak;
+  if (agDayMax) agBars.push({ label: '오늘', pct: 100 * ag.steps / agDayMax, sub: `${ag.steps}스텝 / ${B.agyDaySteps ? '예산' : '7일 최고'} ${agDayMax}` });
+  if (B.agyWeekSteps) agBars.push({ label: '주간', pct: 100 * ag.week / B.agyWeekSteps, sub: `${ag.week}스텝 / 예산 ${B.agyWeekSteps}` });
+  usage.push({
+    id: 'agy', name: 'agy', plan: '', bars: agBars, note: '',
+    stats: [{ label: '오늘 대화', value: String(ag.convs) }, { label: '이번 주 스텝', value: String(ag.week) }],
+  });
+  for (const u of usage) u.live = live(u.id);
+  return usage;
+}
+
+// ---------- 맥 상태 ----------
+const mac = { cpu: 0, battery: null, charging: false, host: os.hostname().replace(/\.local$/, '') };
+let cpuPrev = null;
+function sampleMac() {
+  const t = os.cpus().reduce((a, c) => { const x = c.times; a.idle += x.idle; a.total += x.user + x.nice + x.sys + x.idle + x.irq; return a; }, { idle: 0, total: 0 });
+  if (cpuPrev && t.total > cpuPrev.total) mac.cpu = Math.round(100 * (1 - (t.idle - cpuPrev.idle) / (t.total - cpuPrev.total)));
+  cpuPrev = t;
+}
+function sampleBattery() {
+  execFile('pmset', ['-g', 'batt'], (err, out) => {
+    if (err) return;
+    const m = /(\d+)%/.exec(out);
+    mac.battery = m ? Number(m[1]) : null;
+    mac.charging = /AC Power/.test(out);
+  });
+}
+
+// ---------- 알림 ----------
+const EVENTS_PATH = path.join(DATA, 'events.json');
+let events = readJson(EVENTS_PATH, []);
+let prevStates = null;
+const APP = { claude: 'Claude', codex: 'Codex', openbot: 'OpenBot', agy: 'agy' };
+function addEvent(kind, s, at = Date.now(), announce = true) {
+  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, title: s.title, project: s.project, text: s.summary || '' };
+  events.unshift(ev);
+  events = events.slice(0, 60);
+  if (announce) {
+    fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
+    notifySlack(ev);
+  }
+}
+function diffEvents(sessions) {
+  if (!prevStates) {
+    prevStates = new Map();
+    if (!events.length) {
+      // 처음 켰을 때는 최근 6시간 안에 끝난 작업으로 목록을 채운다 (Slack 으로는 보내지 않음).
+      sessions.filter((s) => s.state === 'idle' && Date.now() - s.updatedAt < 6 * 3600_000)
+        .sort((a, b) => a.updatedAt - b.updatedAt).slice(-12)
+        .forEach((s) => addEvent('done', s, s.updatedAt, false));
+    }
+  } else {
+    for (const s of sessions) {
+      const was = prevStates.get(s.id);
+      if (was === s.state) continue;
+      if (s.state === 'waiting') addEvent('waiting', s);
+      else if (s.state === 'idle' && (was === 'working' || was === 'waiting')) addEvent('done', s);
+    }
+  }
+  prevStates = new Map(sessions.map((s) => [s.id, s.state]));
+}
+
+// ---------- Slack ----------
+const slack = { connected: false, error: '', messages: [], sent: 0 };
+function notifySlack(ev) {
+  const url = config.slack.webhookUrl;
+  if (!url || !config.slack.notifyOn.includes(ev.kind)) return;
+  const head = ev.kind === 'done' ? ':white_check_mark: 완료' : ':raised_hand: 입력 대기';
+  const text = `${head} · *${APP[ev.provider]}* · ${ev.title}${ev.project ? ` (${ev.project})` : ''}${ev.text ? `\n> ${clip(ev.text, 200)}` : ''}`;
+  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
+    .then((r) => { if (r.ok) { slack.sent++; slack.error = ''; } else slack.error = 'Webhook 응답 ' + r.status; })
+    .catch((e) => { slack.error = 'Webhook 전송 실패: ' + e.message; });
+}
+async function pollSlack() {
+  const { botToken, channels } = config.slack;
+  if (!botToken || !channels?.length) { slack.messages = []; return; }
+  const all = [];
+  try {
+    for (const ch of channels) {
+      const r = await fetch(`https://slack.com/api/conversations.history?channel=${encodeURIComponent(ch.id)}&limit=5`, { headers: { authorization: 'Bearer ' + botToken } });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || 'slack error');
+      for (const m of j.messages || []) all.push({ channel: ch.name || ch.id, text: clip(m.text, 200), at: Math.round(Number(m.ts) * 1000), user: m.username || m.user || '' });
+    }
+    slack.messages = all.sort((a, b) => b.at - a.at).slice(0, 8);
+    slack.error = '';
+  } catch (e) { slack.error = 'Slack 읽기 실패: ' + e.message; }
+}
+
+// ---------- 버튼 덱 ----------
+// 아이패드는 "몇 번 버튼을 눌렀다"만 보낼 수 있고, 버튼이 실제로 하는 일은 이 맥에서만 정하고 바꿀 수 있다.
+const DECK_PATH = path.join(ROOT, 'deck.json');
+const DECK_TYPES = ['app', 'url', 'shortcut', 'shell', 'vol-up', 'vol-down', 'mute', 'ipad', 'timer'];
+const DECK_COLORS = ['mint', 'blue', 'violet', 'pink', 'amber', 'coral'];
+const DEFAULT_DECK = [
+  { id: 'claude', label: 'Claude', icon: '✳️', color: 'coral', type: 'app', value: 'Claude' },
+  { id: 'openbot', label: 'OpenBot', icon: '⚡️', color: 'pink', type: 'app', value: 'OpenBot' },
+  { id: 'slack', label: 'Slack', icon: '💬', color: 'violet', type: 'app', value: 'Slack' },
+  { id: 'ghostty', label: '터미널', icon: '⌨️', color: 'blue', type: 'app', value: 'Ghostty' },
+  { id: 'aside', label: 'Aside', icon: '🌐', color: 'mint', type: 'app', value: 'Aside' },
+  { id: 'focus', label: '집중', icon: '⏱️', color: 'coral', type: 'timer', value: '25' },
+  { id: 'mute', label: '음소거', icon: '🔇', color: 'amber', type: 'mute', value: '' },
+  { id: 'voldown', label: '볼륨 −', icon: '🔉', color: 'blue', type: 'vol-down', value: '' },
+  { id: 'volup', label: '볼륨 +', icon: '🔊', color: 'blue', type: 'vol-up', value: '' },
+];
+function cleanDeck(list) {
+  if (!Array.isArray(list)) throw new Error('buttons 배열이 필요합니다');
+  return list.slice(0, 24).map((b) => ({
+    id: String(b.id || crypto.randomUUID()).slice(0, 40),
+    label: String(b.label || '').slice(0, 16),
+    icon: String(b.icon || '').slice(0, 8),
+    color: DECK_COLORS.includes(b.color) ? b.color : 'mint',
+    type: DECK_TYPES.includes(b.type) ? b.type : 'app',
+    value: String(b.value || '').slice(0, 2000),
+  }));
+}
+let deck = (() => { try { return cleanDeck(readJson(DECK_PATH)?.buttons); } catch { return DEFAULT_DECK; } })();
+const publicDeck = () => deck.map((b) => ({ id: b.id, label: b.label, icon: b.icon, color: b.color, type: b.type, ...(b.type === 'ipad' || b.type === 'timer' ? { value: b.value } : {}) }));
+const run = (cmd, args, timeout = 30_000) => new Promise((resolve) => {
+  execFile(cmd, args, { timeout, cwd: HOME, maxBuffer: 1 << 20 }, (err, out, errOut) =>
+    resolve({ ok: !err, message: clip(err ? errOut || err.message : out, 120) }));
+});
+const osa = (script) => run('osascript', ['-e', script]);
+function runButton(b) {
+  switch (b.type) {
+    case 'app': return run('open', ['-a', b.value]);
+    case 'url': return /^[a-z][a-z0-9+.-]*:/i.test(b.value) ? run('open', [b.value]) : { ok: false, message: '주소 형식이 아닙니다' };
+    case 'shortcut': return run('shortcuts', ['run', b.value], 120_000);
+    case 'shell': return run('/bin/zsh', ['-lc', b.value], 120_000);
+    case 'vol-up': return osa('set volume output volume (((output volume of (get volume settings)) + 8))');
+    case 'vol-down': return osa('set volume output volume (((output volume of (get volume settings)) - 8))');
+    case 'mute': return osa('set volume output muted (not (output muted of (get volume settings)))');
+    default: return { ok: false, message: '이 맥에서 실행하는 버튼이 아닙니다' };
+  }
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    if (!/^application\/json/.test(req.headers['content-type'] || '')) return reject(new Error('json only'));
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 200_000) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(body)); } catch (e) { reject(e); } });
+    req.on('error', reject);
+  });
+}
+// 다른 사이트가 이 서버로 요청을 흘려보내지 못하게, 요청을 보낸 페이지가 이 서버 자신인지 확인한다.
+const sameOrigin = (req) => { try { return !req.headers.origin || new URL(req.headers.origin).host === req.headers.host; } catch { return false; } };
+
+// ---------- 날씨 (open-meteo, 좌표만 전송) ----------
+let weather = null;
+const WX = [[0, '맑음', '☀️'], [2, '구름 조금', '🌤️'], [3, '흐림', '☁️'], [48, '안개', '🌫️'], [57, '이슬비', '🌦️'], [67, '비', '🌧️'], [77, '눈', '🌨️'], [82, '소나기', '🌧️'], [86, '눈', '🌨️'], [99, '뇌우', '⛈️']];
+async function pollWeather() {
+  const w = config.weather;
+  if (w.lat == null || w.lon == null) { weather = null; return; }
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${w.lat}&longitude=${w.lon}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto`, { signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    const code = j.current.weather_code;
+    const [, text, icon] = WX.find(([max]) => code <= max) || WX[2];
+    weather = { name: w.name, temp: Math.round(j.current.temperature_2m), text, icon, hi: Math.round(j.daily.temperature_2m_max[0]), lo: Math.round(j.daily.temperature_2m_min[0]) };
+  } catch (e) { console.error('[weather]', e.message); }
+}
+
+// ---------- 상태 조립 ----------
+let state = { sessions: [], usage: [], events: [], deck: [], mac, slack: {}, at: 0 };
+let stateJson = '';
+const clients = new Set();
+const ORDER = { waiting: 0, working: 1, idle: 2 };
+const workingSince = new Map(); // 세션이 언제부터 작업 중인지
+function safe(fn, fallback) { try { return fn(); } catch (e) { console.error('[collect]', e.message); return fallback; } }
+function tick() {
+  const all = [...safe(collectClaude, []), ...safe(collectCodex, []), ...safe(collectOpenBot, []), ...safe(collectAgy, [])];
+  const firstRun = !prevStates;
+  diffEvents(all);
+  for (const s of all) {
+    if (s.state !== 'working') { workingSince.delete(s.id); continue; }
+    if (!workingSince.has(s.id)) workingSince.set(s.id, firstRun ? s.updatedAt : Date.now());
+    s.since = workingSince.get(s.id);
+  }
+  const cutoff = Date.now() - config.idleHours * 3600_000;
+  const sessions = all.filter((s) => s.state !== 'idle' || s.updatedAt >= cutoff)
+    .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.updatedAt - a.updatedAt).slice(0, 40);
+  state = {
+    sessions, events, mac, at: Date.now(), deck: publicDeck(), weather,
+    usage: safe(() => buildUsage(all), state.usage),
+    slack: {
+      webhook: !!config.slack.webhookUrl, reading: !!(config.slack.botToken && config.slack.channels?.length),
+      error: slack.error, sent: slack.sent, messages: slack.messages,
+    },
+  };
+  const json = JSON.stringify({ ...state, at: 0 });
+  if (json !== stateJson) {
+    stateJson = json;
+    const msg = `data: ${JSON.stringify(state)}\n\n`;
+    for (const res of clients) res.write(msg);
+  }
+}
+
+// ---------- HTTP ----------
+const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && LOCAL_HOSTS.test(req.headers.host || '');
+function authed(req, url) {
+  if (isLocal(req)) return true;
+  const k = url.searchParams.get('k') || /(?:^|;\s*)deck_k=([^;]+)/.exec(req.headers.cookie || '')?.[1] || '';
+  const a = Buffer.from(k), b = Buffer.from(config.token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (!authed(req, url)) { res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('접속 주소의 ?k= 값이 필요합니다. 서버 터미널에 표시된 주소로 열어주세요.'); }
+  const cookie = url.searchParams.get('k') ? { 'set-cookie': `deck_k=${config.token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Lax` } : {};
+
+  const lm = req.method === 'GET' && /^\/logos\/([a-z]+)\.(svg|png)$/.exec(url.pathname);
+  if (lm) {
+    const f = path.join(ROOT, 'public', 'logos', `${lm[1]}.${lm[2]}`);
+    if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'content-type': lm[2] === 'svg' ? 'image/svg+xml' : 'image/png', 'cache-control': 'max-age=86400' });
+    return fs.createReadStream(f).pipe(res);
+  }
+  if (url.pathname === '/' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...cookie });
+    return fs.createReadStream(path.join(ROOT, 'public', 'index.html')).pipe(res);
+  }
+  if (url.pathname === '/api/state') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify(state));
+  }
+  if (url.pathname === '/api/stream') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    res.write(`data: ${JSON.stringify(state)}\n\n`);
+    clients.add(res);
+    req.on('close', () => clients.delete(res));
+    return;
+  }
+  // Claude Code 상태줄 스크립트가 보내는 한도 정보 (이 맥에서만 받는다)
+  if (url.pathname === '/api/ingest/claude' && req.method === 'POST' && isLocal(req)) {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const j = JSON.parse(body);
+        if (j.rate_limits) { claudeLimits = { rate_limits: j.rate_limits, at: Date.now() }; fs.writeFile(CLAUDE_LIMITS_PATH, JSON.stringify(claudeLimits), () => {}); }
+        res.writeHead(204).end();
+      } catch { res.writeHead(400).end(); }
+    });
+    return;
+  }
+  const json = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  // 버튼 누르기: 아이패드에서도 가능. 버튼 번호만 받는다.
+  if (url.pathname === '/api/deck/run' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
+    readBody(req).then(async (body) => {
+      const b = deck.find((x) => x.id === body.id);
+      if (!b) return json(404, { ok: false, message: '없는 버튼입니다' });
+      const r = await runButton(b);
+      console.log(`[deck] ${b.label} (${b.type}) → ${r.ok ? 'ok' : '실패: ' + r.message}`);
+      json(200, r);
+    }).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
+    return;
+  }
+  if (url.pathname === '/api/events/clear' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(403, { ok: false });
+    events = [];
+    fs.writeFile(EVENTS_PATH, '[]', () => {});
+    tick();
+    return json(200, { ok: true });
+  }
+  // 버튼 정의 보기·바꾸기: 이 맥에서 연 화면만 가능.
+  if (url.pathname === '/api/deck') {
+    if (!isLocal(req) || !sameOrigin(req)) return json(403, { ok: false, message: '버튼 편집은 맥에서만 할 수 있습니다' });
+    if (req.method === 'GET') return json(200, { buttons: deck, types: DECK_TYPES, colors: DECK_COLORS });
+    if (req.method === 'PUT') {
+      readBody(req).then((body) => {
+        deck = cleanDeck(body.buttons);
+        fs.writeFileSync(DECK_PATH, JSON.stringify({ buttons: deck }, null, 2));
+        tick();
+        json(200, { ok: true, buttons: deck });
+      }).catch((e) => json(400, { ok: false, message: e.message }));
+      return;
+    }
+  }
+  res.writeHead(404).end();
+});
+
+sampleMac(); sampleBattery(); scanClaudeTokens().then(tick).catch((e) => console.error('[tokens]', e.message)); tick(); pollSlack(); pollWeather().then(tick);
+setInterval(tick, 3000);
+setInterval(() => { sampleMac(); }, 5000);
+setInterval(() => { scanClaudeTokens().catch(() => {}); sampleBattery(); }, 20000);
+setInterval(pollSlack, 30000);
+setInterval(pollWeather, 15 * 60_000);
+setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000);
+
+server.listen(config.port, '0.0.0.0', () => {
+  const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+  console.log(`Agent Deck 실행 중\n  이 맥:   http://localhost:${config.port}/`);
+  for (const ip of ips) console.log(`  아이패드: http://${ip}:${config.port}/?k=${config.token}`);
+});
