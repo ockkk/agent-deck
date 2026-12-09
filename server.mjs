@@ -24,6 +24,9 @@ const DEFAULTS = {
   // Claude·agy 는 실제 한도를 로컬에 남기지 않아, 아래 예산 대비 사용량으로 막대를 그린다.
   budgets: { claudeFiveHourOutput: 0, claudeWeekOutput: 0, agyDaySteps: 0, agyWeekSteps: 0 },
   weather: { name: '서울', lat: 37.5665, lon: 126.978 }, // lat 을 null 로 두면 날씨를 가져오지 않는다
+  // true 면 이 맥에 저장된 Claude(키체인)·Antigravity 로그인으로 각 회사 서버에서 실제 한도를 5분마다 조회한다.
+  // 토큰은 조회에만 쓰고 저장하거나 화면으로 보내지 않는다. 비공식 조회라 언제든 막힐 수 있다.
+  liveLimits: false,
   slack: {
     webhookUrl: '', // 완료·입력 대기 알림을 보낼 Incoming Webhook
     notifyOn: ['done', 'waiting'],
@@ -333,6 +336,58 @@ function agyUsage() {
 // ---------- 사용량 ----------
 const CLAUDE_LIMITS_PATH = path.join(DATA, 'claude-limits.json');
 let claudeLimits = readJson(CLAUDE_LIMITS_PATH);
+
+// ---------- 실제 한도 조회 (config.liveLimits) ----------
+// 토큰을 새로 발급받지는 않는다. 만료돼 있으면 각 앱이 갱신할 때까지 마지막 값을 그대로 보여준다.
+const LIMITS_TTL = 6 * 3600_000;
+let claudeApi = null; // { plan, bars: [{ label, pct, resetAt }], at }
+let agyApi = null;
+const getJson = async (url, init) => {
+  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+async function pollClaudeLimits() {
+  const raw = await new Promise((resolve, reject) => execFile('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { timeout: 15_000 }, (e, out) => (e ? reject(new Error('키체인에서 Claude 로그인을 읽지 못했습니다')) : resolve(out))));
+  const o = JSON.parse(raw).claudeAiOauth || {};
+  if (!o.accessToken || o.expiresAt < Date.now()) throw new Error('Claude 로그인 토큰이 만료됐습니다');
+  const j = await getJson('https://api.anthropic.com/api/oauth/usage', { headers: { authorization: `Bearer ${o.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20' } });
+  const bars = [];
+  for (const [k, label] of [['five_hour', '5시간'], ['seven_day', '주간'], ['seven_day_opus', '주간 Opus'], ['seven_day_sonnet', '주간 Sonnet']]) {
+    const w = j[k];
+    if (w && w.utilization != null) bars.push({ label, pct: Number(w.utilization_precise ?? w.utilization), resetAt: Date.parse(w.resets_at) || 0 });
+  }
+  const tier = /max_(\d+x)/.exec(o.rateLimitTier || '')?.[1];
+  claudeApi = { plan: [o.subscriptionType, tier].filter(Boolean).join(' '), bars, at: Date.now() };
+}
+async function pollAgyLimits() {
+  const t = readJson(path.join(HOME, '.gemini', 'antigravity-acp', 'antigravity-oauth-token'))?.token;
+  if (!t?.access_token || Date.parse(t.expiry) < Date.now()) throw new Error('Antigravity 로그인 토큰이 만료됐습니다');
+  const post = (m, body) => getJson(`https://daily-cloudcode-pa.googleapis.com/v1internal:${m}`, { method: 'POST', headers: { authorization: `Bearer ${t.access_token}`, 'content-type': 'application/json', 'user-agent': 'antigravity' }, body: JSON.stringify(body) });
+  const who = await post('loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } });
+  const project = who.cloudaicompanionProject?.id || who.cloudaicompanionProject;
+  const list = await post('fetchAvailableModels', project ? { project } : {});
+  const bars = [];
+  for (const [prefix, label] of [['gemini', 'Gemini'], ['claude', 'Claude']]) {
+    // 같은 계열 모델 가운데 가장 적게 남은 것을 그 계열의 값으로 쓴다.
+    const worst = Object.entries(list.models || {}).filter(([id, m]) => id.startsWith(prefix) && m.quotaInfo?.resetTime)
+      .map(([, m]) => m.quotaInfo).sort((a, b) => (a.remainingFraction ?? 0) - (b.remainingFraction ?? 0))[0];
+    if (worst) bars.push({ label, pct: 100 * (1 - (worst.remainingFraction ?? 0)), resetAt: Date.parse(worst.resetTime) || 0 });
+  }
+  agyApi = { plan: who.paidTier?.name || who.currentTier?.name || '', bars, at: Date.now() };
+}
+const limitErrors = {};
+function pollLimits() {
+  if (!config.liveLimits) { claudeApi = agyApi = null; return; }
+  for (const [name, fn] of [['claude', pollClaudeLimits], ['agy', pollAgyLimits]]) {
+    fn().then(() => { delete limitErrors[name]; }).catch((e) => {
+      if (limitErrors[name] !== e.message) console.error(`[limits] ${name}: ${e.message}`);
+      limitErrors[name] = e.message;
+    });
+  }
+}
+// 초기화 시각이 지난 막대는 0%로 본다 (다음 조회 전까지).
+const liveBars = (api) => api.bars.map((b) => (b.resetAt && b.resetAt < Date.now() ? { ...b, pct: 0, resetAt: 0 } : b));
 const windowLabel = (min) => (min <= 300 ? '5시간' : min <= 1440 ? '하루' : min <= 10080 ? '주간' : '월간');
 const fmtTok = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n));
 function buildUsage(sessions) {
@@ -340,7 +395,9 @@ function buildUsage(sessions) {
   const usage = [];
 
   const cl = { id: 'claude', name: 'Claude', plan: '', bars: [], stats: [], note: '' };
-  if (claudeLimits && Date.now() - claudeLimits.at < 6 * 3600_000) {
+  if (claudeApi && Date.now() - claudeApi.at < LIMITS_TTL) {
+    cl.plan = claudeApi.plan; cl.bars = liveBars(claudeApi); cl.asOf = claudeApi.at;
+  } else if (claudeLimits && Date.now() - claudeLimits.at < 6 * 3600_000) {
     for (const [k, label] of [['five_hour', '5시간'], ['seven_day', '주간']]) {
       const w = claudeLimits.rate_limits?.[k];
       if (w && w.used_percentage != null) cl.bars.push({ label, pct: Number(w.used_percentage), resetAt: w.resets_at ? Number(w.resets_at) * 1000 : 0 });
@@ -386,8 +443,9 @@ function buildUsage(sessions) {
   const agDayMax = B.agyDaySteps || ag.peak;
   if (agDayMax) agBars.push({ label: '오늘', pct: 100 * ag.steps / agDayMax, sub: `${ag.steps}스텝 / ${B.agyDaySteps ? '예산' : '7일 최고'} ${agDayMax}` });
   if (B.agyWeekSteps) agBars.push({ label: '주간', pct: 100 * ag.week / B.agyWeekSteps, sub: `${ag.week}스텝 / 예산 ${B.agyWeekSteps}` });
+  const agLive = agyApi && Date.now() - agyApi.at < LIMITS_TTL;
   usage.push({
-    id: 'agy', name: 'agy', plan: '', bars: agBars, note: '',
+    id: 'agy', name: 'agy', plan: agLive ? agyApi.plan : '', bars: agLive ? liveBars(agyApi) : agBars, note: '', ...(agLive ? { asOf: agyApi.at } : {}),
     stats: [{ label: '오늘 대화', value: String(ag.convs) }, { label: '이번 주 스텝', value: String(ag.week) }],
   });
   for (const u of usage) u.live = live(u.id);
@@ -475,7 +533,9 @@ async function pollSlack() {
 // ---------- 버튼 덱 ----------
 // 아이패드는 "몇 번 버튼을 눌렀다"만 보낼 수 있고, 버튼이 실제로 하는 일은 이 맥에서만 정하고 바꿀 수 있다.
 const DECK_PATH = path.join(ROOT, 'deck.json');
-const DECK_TYPES = ['app', 'url', 'shortcut', 'shell', 'vol-up', 'vol-down', 'mute', 'ipad', 'timer'];
+const DECK_TYPES = ['app', 'url', 'shortcut', 'shell', 'ipad', 'timer'];
+// 맥에서 임의 명령을 돌릴 수 있는 종류. 이 종류의 버튼 내용은 맥에서 연 화면에서만 만들고 바꿀 수 있다.
+const MAC_ONLY_TYPES = ['shortcut', 'shell'];
 const DECK_COLORS = ['mint', 'blue', 'violet', 'pink', 'amber', 'coral'];
 const DEFAULT_DECK = [
   { id: 'claude', label: 'Claude', icon: '✳️', color: 'coral', type: 'app', value: 'Claude' },
@@ -484,9 +544,6 @@ const DEFAULT_DECK = [
   { id: 'ghostty', label: '터미널', icon: '⌨️', color: 'blue', type: 'app', value: 'Ghostty' },
   { id: 'aside', label: 'Aside', icon: '🌐', color: 'mint', type: 'app', value: 'Aside' },
   { id: 'focus', label: '집중', icon: '⏱️', color: 'coral', type: 'timer', value: '25' },
-  { id: 'mute', label: '음소거', icon: '🔇', color: 'amber', type: 'mute', value: '' },
-  { id: 'voldown', label: '볼륨 −', icon: '🔉', color: 'blue', type: 'vol-down', value: '' },
-  { id: 'volup', label: '볼륨 +', icon: '🔊', color: 'blue', type: 'vol-up', value: '' },
 ];
 function cleanDeck(list) {
   if (!Array.isArray(list)) throw new Error('buttons 배열이 필요합니다');
@@ -505,16 +562,12 @@ const run = (cmd, args, timeout = 30_000) => new Promise((resolve) => {
   execFile(cmd, args, { timeout, cwd: HOME, maxBuffer: 1 << 20 }, (err, out, errOut) =>
     resolve({ ok: !err, message: clip(err ? errOut || err.message : out, 120) }));
 });
-const osa = (script) => run('osascript', ['-e', script]);
 function runButton(b) {
   switch (b.type) {
     case 'app': return run('open', ['-a', b.value]);
     case 'url': return /^[a-z][a-z0-9+.-]*:/i.test(b.value) ? run('open', [b.value]) : { ok: false, message: '주소 형식이 아닙니다' };
     case 'shortcut': return run('shortcuts', ['run', b.value], 120_000);
     case 'shell': return run('/bin/zsh', ['-lc', b.value], 120_000);
-    case 'vol-up': return osa('set volume output volume (((output volume of (get volume settings)) + 8))');
-    case 'vol-down': return osa('set volume output volume (((output volume of (get volume settings)) - 8))');
-    case 'mute': return osa('set volume output muted (not (output muted of (get volume settings)))');
     default: return { ok: false, message: '이 맥에서 실행하는 버튼이 아닙니다' };
   }
 }
@@ -669,16 +722,30 @@ const server = http.createServer((req, res) => {
     tick();
     return json(200, { ok: true });
   }
-  // 버튼 정의 보기·바꾸기: 이 맥에서 연 화면만 가능.
+  // 버튼 정의 보기·바꾸기. 아이패드에서도 되지만, 명령·단축어 버튼의 내용은 맥에서 연 화면에서만 보이고 바뀐다.
   if (url.pathname === '/api/deck') {
-    if (!isLocal(req) || !sameOrigin(req)) return json(403, { ok: false, message: '버튼 편집은 맥에서만 할 수 있습니다' });
-    if (req.method === 'GET') return json(200, { buttons: deck, types: DECK_TYPES, colors: DECK_COLORS });
+    if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
+    const local = isLocal(req);
+    const view = () => deck.map((b) => (local || !MAC_ONLY_TYPES.includes(b.type) ? b : { ...b, value: '', locked: true }));
+    if (req.method === 'GET') return json(200, { buttons: view(), local });
     if (req.method === 'PUT') {
       readBody(req).then((body) => {
-        deck = cleanDeck(body.buttons);
+        let next = cleanDeck(body.buttons);
+        if (!local) {
+          next = next.map((b) => {
+            if (MAC_ONLY_TYPES.includes(b.type)) {
+              const old = deck.find((x) => x.id === b.id && x.type === b.type);
+              if (!old) throw new Error('명령·단축어 버튼은 맥에서만 만들 수 있습니다');
+              return { ...b, value: old.value };
+            }
+            if (b.type === 'url' && !/^https?:\/\//i.test(b.value)) throw new Error('주소는 http(s)로 시작해야 합니다');
+            return b;
+          });
+        }
+        deck = next;
         fs.writeFileSync(DECK_PATH, JSON.stringify({ buttons: deck }, null, 2));
         tick();
-        json(200, { ok: true, buttons: deck });
+        json(200, { ok: true });
       }).catch((e) => json(400, { ok: false, message: e.message }));
       return;
     }
@@ -692,6 +759,7 @@ setInterval(() => { sampleMac(); }, 5000);
 setInterval(() => { scanClaudeTokens().catch(() => {}); sampleBattery(); }, 20000);
 setInterval(pollSlack, 30000);
 setInterval(pollWeather, 15 * 60_000);
+pollLimits(); setInterval(pollLimits, 5 * 60_000);
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000);
 
 server.listen(config.port, '0.0.0.0', () => {
