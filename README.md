@@ -44,7 +44,7 @@ node server.mjs --install
 
 ## 지원하는 에이전트
 
-이 맥에 기록이 있는 에이전트만 화면에 나타납니다. 따로 연결할 것은 없습니다.
+이 맥에 기록이 있는 에이전트만 화면에 나타납니다. 따로 연결할 것은 없습니다. 여기 없는 도구는 아래 "다른 도구 연동"으로 붙일 수 있습니다.
 
 | 에이전트 | 세션 상태 | 사용량 |
 |---|---|---|
@@ -52,6 +52,62 @@ node server.mjs --install
 | Codex | ✓ | 실제 한도 (Codex가 남기는 기록에서 읽음) |
 | OpenBot | ✓ | — |
 | Antigravity (agy) | ✓ | 기본은 추정. `liveLimits`를 켜면 실제 한도 |
+
+## 다른 도구 연동
+
+기본으로 들어 있는 네 에이전트 말고도 어떤 도구든 붙일 수 있습니다. 방법은 두 가지입니다.
+
+### 1. 밀어 넣기 — 도구가 자기 상태를 보내기
+
+훅이나 알림 명령을 걸 수 있는 도구라면 `curl` 한 줄이면 됩니다. 처음 보낸 순간 탭과 카드가 생깁니다.
+
+```bash
+curl -s localhost:8787/api/sessions -d source=cursor -d state=working -d title="결제 화면 리팩터링"
+curl -s localhost:8787/api/sessions -d source=cursor -d state=done
+```
+
+| 항목 | 설명 |
+|---|---|
+| `source` | 도구 이름. 영문 소문자·숫자·`-`·`_` (필수) |
+| `state` | `working` 작업 중 · `waiting` 입력 대기 · `done` 끝남 · `error` 오류로 끝남 · `gone` 목록에서 지움 (필수) |
+| `id` | 세션 구분값. 한 도구에서 여러 세션을 따로 보이려면 지정 (기본 `default`) |
+| `title` `project` `request` `summary` `model` | 카드에 보일 내용. 안 보낸 항목은 이전 값을 유지 |
+| `name` `icon` | 화면에 보일 도구 이름과 이모지 아이콘 (예: `name=Cursor` `icon=🖱️`) |
+| `ttl` | 작업 중인데 이 시간(초) 동안 소식이 없으면 대기로 돌림 (기본 1800) |
+
+- `working` → `done` 으로 바뀌거나 `waiting` 이 되면 알림이 뜹니다. 시작 신호 없이 `done` 만 보내도 알림이 뜹니다.
+- 폼 형식(`-d key=value`)과 JSON 둘 다 받습니다.
+- 이 맥에서 보내면 키가 필요 없습니다. 다른 기기에서 보낼 때는 `-H "x-deck-key: <접속 키>"` 를 붙입니다.
+- 사용량 카드도 보낼 수 있습니다: `POST /api/usage` 에 `{"source":"cursor","plan":"Pro","bars":[{"label":"월간","pct":41,"resetAt":"2027-01-01T00:00:00Z"}]}`
+
+현재 폴더를 세션으로 삼아 보내 주는 도우미 스크립트도 있습니다.
+
+```bash
+tools/deck-push.sh mytool working "마이그레이션 실행"
+```
+
+오래 걸리는 명령을 감싸면 끝났을 때 아이패드에 알림이 옵니다.
+
+```bash
+tools/deck-push.sh build working "전체 빌드"; npm run build; tools/deck-push.sh build done
+```
+
+도구의 훅 설정에는 이 스크립트를 명령으로 넣으면 됩니다(작업 시작 훅에 `working`, 종료 훅에 `done`, 권한·입력 요청 훅에 `waiting`).
+
+### 2. 어댑터 — 도구가 남긴 기록을 읽기
+
+훅이 없는 도구는 `providers/` 폴더에 파일 하나를 넣어 붙입니다. [providers/_example.mjs](providers/_example.mjs)를 복사해 이름을 바꾸고(밑줄 없이) 서버를 다시 켜면 됩니다.
+
+```js
+export default {
+  id: 'mytool', name: 'MyTool', logo: 'mytool.svg',
+  detect: () => fs.existsSync(DIR),            // 이 맥에 이 도구가 있는가
+  collect: () => [{ id, title, state, updatedAt }], // 세션 목록 (3초마다 불림)
+  usage: () => ({ plan, bars, stats }),         // 선택: 사용량 카드
+};
+```
+
+기본 네 에이전트도 같은 형식입니다([providers/](providers)). 새 어댑터 PR 환영합니다.
 
 ## 설정
 
@@ -100,9 +156,10 @@ git pull
 
 ## 동작 방식
 
-서버 하나(`server.mjs`)와 화면 하나(`public/index.html`)로 되어 있습니다. 서버가 각 에이전트가 맥에 남기는 세션 파일을 3초마다 확인하고, 바뀐 내용을 아이패드로 실시간 전송합니다.
-
-새 에이전트를 추가하려면 `server.mjs`에 세션 목록을 돌려주는 `collect…` 함수를 만들어 `tick()`에 넣고, `public/index.html`의 `PROVIDERS`에 이름과 로고를 추가하면 됩니다. 이슈와 PR 환영합니다.
+- `server.mjs` — 서버. 3초마다 세션을 모아 바뀐 내용을 아이패드로 실시간 전송합니다.
+- `providers/*.mjs` — 에이전트별 어댑터. 각 에이전트가 맥에 남기는 세션 파일을 읽기 전용으로 엽니다.
+- `lib/util.mjs` — 어댑터가 함께 쓰는 도구 (파일 끝부분 읽기, SQLite 조회 등).
+- `public/index.html` — 화면 하나.
 
 ## 라이선스
 

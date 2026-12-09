@@ -1,0 +1,70 @@
+// Codex (CLI · 데스크톱 앱)
+import path from 'node:path';
+import { HOME, clip, statOf, projectName, tailJsonLines, query } from '../lib/util.mjs';
+
+const CODEX = path.join(HOME, '.codex');
+function codexTail(file) {
+  const { lines, mtime } = tailJsonLines(file, 300_000);
+  let running = null, summary = '', limits = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i], p = l.payload || {};
+    if (l.type !== 'event_msg') continue;
+    if (running === null && (p.type === 'task_started' || p.type === 'task_complete' || p.type === 'turn_aborted')) {
+      running = p.type === 'task_started';
+      if (p.type === 'task_complete') summary = clip(p.last_agent_message);
+    }
+    if (!limits && p.type === 'token_count' && p.rate_limits) limits = { ...p.rate_limits, at: Date.parse(l.timestamp) || mtime };
+    if (running !== null && limits) break;
+  }
+  // 턴이 길면 시작 기록(task_started)이 읽는 범위 밖으로 밀려난다. 끝난 뒤에는 다음 시작 전까지 아무것도 쓰이지 않으므로,
+  // 범위 안에 시작·종료 기록이 하나도 없는데 기록이 이어지고 있다면 아직 진행 중인 턴이다.
+  if (running === null && lines.length) running = true;
+  return { running: !!running, summary, limits, mtime };
+}
+let codexLimits = null;
+function collectCodex() {
+  const rows = query(path.join(CODEX, 'state_5.sqlite'),
+    `select id, rollout_path, cwd, coalesce(nullif(name,''), title) as title, first_user_message as req,
+            model, tokens_used, coalesce(updated_at_ms, updated_at*1000) as ts
+       from threads where archived = 0 and source not like '%subagent%'
+      order by ts desc limit 20`);
+  const out = [];
+  let newest = null;
+  for (const r of rows) {
+    const t = codexTail(r.rollout_path);
+    if (t.limits && (!newest || t.limits.at > newest.at)) newest = t.limits;
+    const live = t.running && Date.now() - t.mtime < 30 * 60_000;
+    out.push({
+      id: r.id, app: 'Codex',
+      title: clip(r.title, 80) || '제목 없음', project: projectName(r.cwd), state: live ? 'working' : 'idle',
+      updatedAt: Math.max(Number(r.ts) || 0, live ? t.mtime : 0),
+      request: /^\s*[<#]/.test(r.req || '') ? '' : clip(r.req), summary: t.summary, model: r.model || '', tokens: Number(r.tokens_used) || 0,
+    });
+  }
+  if (newest) codexLimits = newest;
+  return out;
+}
+
+const windowLabel = (min) => (min <= 300 ? '5시간' : min <= 1440 ? '하루' : min <= 10080 ? '주간' : '월간');
+// Codex 는 실행 기록에 실제 한도를 남긴다.
+function usage() {
+  const cx = { plan: '', bars: [], stats: [] };
+  if (codexLimits) {
+    cx.plan = codexLimits.plan_type || '';
+    for (const k of ['primary', 'secondary']) {
+      const w = codexLimits[k];
+      if (w) cx.bars.push({ label: windowLabel(w.window_minutes), pct: Number(w.used_percent) || 0, resetAt: (w.resets_at || 0) * 1000 });
+    }
+    const bal = Number(codexLimits.credits?.balance);
+    if (codexLimits.credits?.has_credits && Number.isFinite(bal)) cx.stats.push({ label: '크레딧', value: Math.round(bal).toLocaleString('en-US') });
+    cx.asOf = codexLimits.at;
+  } else cx.note = '최근 Codex 실행 기록에서 한도를 찾지 못했습니다.';
+  return cx;
+}
+
+export default {
+  id: 'codex', name: 'Codex', logo: 'codex.svg', order: 2,
+  detect: () => !!statOf(CODEX),
+  collect: collectCodex,
+  usage,
+};

@@ -142,6 +142,8 @@
   .ico { position: relative; width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; background: #fff; box-shadow: 0 6px 16px -8px rgba(0,0,0,.5); }
   .ico svg { width: 28px; height: 28px; }
   .ico.sm { width: 34px; height: 34px; border-radius: 11px; } .ico.sm svg { width: 20px; height: 20px; }
+  .ico .mono { display: grid; place-items: center; width: 100%; height: 100%; border-radius: inherit; font-weight: 800; font-size: 18px; color: #fff; background: linear-gradient(140deg, hsl(var(--h) 70% 62%), hsl(calc(var(--h) + 40) 65% 48%)); }
+  .ico .mono.emo { background: rgba(255,255,255,.9); font-size: 20px; } .ico.sm .mono { font-size: 13px; } .ico.sm .mono.emo { font-size: 14px; } .u-top .ico .mono { font-size: 12px; } .u-top .ico .mono.emo { font-size: 13px; }
   .ico img { width: 28px; height: 28px; display: block; } .ico.sm img { width: 20px; height: 20px; } .u-top .ico img { width: 15px; height: 15px; }
   .ico img.full { width: 100%; height: 100%; border-radius: inherit; }
   .ico u { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 50%; border: 3px solid #2c2f6c; background: #8b8fb8; }
@@ -319,13 +321,19 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const logo = (f, full) => `<img src="/logos/${f}" alt=""${full ? ' class="full"' : ''}>`;
-const PROVIDERS = {
-  claude: { name: 'Claude', svg: logo('claude.svg') },
-  codex: { name: 'Codex', svg: logo('codex.svg') },
-  openbot: { name: 'OpenBot', svg: logo('openbot.png', true) },
-  agy: { name: 'agy', svg: logo('agy.svg') },
-};
+// 에이전트 목록(이름·로고)은 서버가 알려 준다: 찾은 어댑터 + 밀어 넣기로 들어온 출처.
+const HUES = [172, 205, 262, 325, 28, 48];
+const provCache = new Map();
+function prov(id) {
+  if (provCache.has(id)) return provCache.get(id);
+  const p = (data.providers || []).find((x) => x.id === id) || { id, name: id };
+  let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const svg = p.logo ? `<img src="/logos/${esc(p.logo)}" alt=""${p.logoFull ? ' class="full"' : ''}>`
+    : `<span class="mono${p.icon ? ' emo' : ''}" style="--h:${HUES[h % HUES.length]}">${esc(p.icon || String(p.name || id).slice(0, 1).toUpperCase())}</span>`;
+  const out = { name: p.name || id, svg };
+  provCache.set(id, out);
+  return out;
+}
 const STATE = { working: ['작업 중', 'mint'], waiting: ['입력 대기', 'amber'], idle: ['대기', 'dim'] };
 
 const PAGE_BUILD = '__BUILD__'; // 서버가 내려줄 때 채운다. 서버의 값과 달라지면 화면을 새로 고친다.
@@ -354,7 +362,7 @@ const until = (t) => {
   const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
   return (d ? `${d}일 ${h}시간` : h ? `${h}시간 ${mm}분` : `${mm}분`) + ' 후 초기화';
 };
-const icon = (p, state, small) => `<div class="ico${small ? ' sm' : ''}">${PROVIDERS[p].svg}${state ? `<u class="${state}"></u>` : ''}</div>`;
+const icon = (p, state, small) => `<div class="ico${small ? ' sm' : ''}">${prov(p).svg}${state ? `<u class="${state}"></u>` : ''}</div>`;
 
 function tickClock() {
   const d = new Date(), p = (n) => String(n).padStart(2, '0');
@@ -401,7 +409,7 @@ const barNote = (b) => [b.tag, b.sub || (b.resetAt ? until(b.resetAt) : '')].fil
 function renderUsage() {
   const list = data.usage || [];
   $('usageBody').innerHTML = list.length ? list.map((u) =>
-    `<div class="well u${u.bars.length > 3 ? ' dense' : ''}"><div class="u-top"><div class="ico">${PROVIDERS[u.id].svg}</div>${esc(u.name)}${u.plan ? `<span class="plan">${esc(u.plan)}</span>` : ''}` +
+    `<div class="well u${u.bars.length > 3 ? ' dense' : ''}"><div class="u-top"><div class="ico">${prov(u.id).svg}</div>${esc(u.name)}${u.plan ? `<span class="plan">${esc(u.plan)}</span>` : ''}` +
     (u.live ? `<span class="livep"><i></i>작업 <span class="num">${u.live}</span></span>` : u.asOf ? `<span class="asof">${ago(u.asOf)} 기준</span>` : '') + `</div>` +
     u.bars.map((b) => `<div class="bar-row"><span class="lab">${esc(b.label)}</span><div class="bar${b.pct >= 80 ? ' hot' : ''}"><span style="width:${Math.min(100, b.pct)}%"></span></div><span class="pct num">${Math.round(b.pct)}%</span>${barNote(b) ? `<span class="reset">${esc(barNote(b))}</span>` : ''}</div>`).join('') +
     (u.stats.length && u.bars.length < 4 ? `<div class="stats">${u.stats.map((s) => `<div class="stat"><span class="v num">${esc(s.value)}</span><span class="k">${esc(s.label)}</span></div>`).join('')}</div>` : '') +
@@ -415,7 +423,7 @@ function renderSessions() {
     (n('waiting') ? `<span class="pill amber">입력 대기 <span class="num">${n('waiting')}</span></span> ` : '') +
     `<span class="pill dim">대기 <span class="num">${n('idle')}</span></span>`;
   $('filters').innerHTML = `<button class="tab" data-f="all" aria-pressed="${filter === 'all'}">전체 <b class="num">${all.length}</b></button>` +
-    Object.entries(PROVIDERS).filter(([id]) => !data.providers || data.providers.includes(id) || all.some((x) => x.provider === id)).map(([id, p]) => `<button class="tab" data-f="${id}" aria-pressed="${filter === id}">${p.name} <b class="num">${all.filter((s) => s.provider === id).length}</b></button>`).join('');
+    (data.providers || []).map((p) => [p.id, prov(p.id)]).map(([id, p]) => `<button class="tab" data-f="${id}" aria-pressed="${filter === id}">${esc(p.name)} <b class="num">${all.filter((s) => s.provider === id).length}</b></button>`).join('');
   const rows = all.filter((s) => filter === 'all' || s.provider === filter);
   const rowHtml = (s) => {
     const [label, tone] = STATE[s.state];
@@ -433,7 +441,7 @@ function renderSessions() {
     if (!list.length && !always) return '';
     return `<div class="sec ${tone}"><i></i>${title} <span class="num">${list.length}</span></div>` + (list.length ? list.map(rowHtml).join('') : `<div class="none">${title}인 세션이 없습니다</div>`);
   };
-  $('sessions').innerHTML = rows.length ? group('waiting', '입력 대기', 'amber') + group('working', '작업 중', 'mint', true) + group('idle', '대기', 'dim') : `<div class="empty">${data.providers && !data.providers.length ? '이 맥에서 에이전트 기록을 찾지 못했습니다.<br>Claude · Codex · OpenBot · agy 를 한 번 실행하면 나타납니다.' : '표시할 세션이 없습니다'}</div>`;
+  $('sessions').innerHTML = rows.length ? group('waiting', '입력 대기', 'amber') + group('working', '작업 중', 'mint', true) + group('idle', '대기', 'dim') : `<div class="empty">${data.providers && !data.providers.length ? '이 맥에서 에이전트 기록을 찾지 못했습니다.<br>에이전트를 한 번 실행하면 나타납니다.' : '표시할 세션이 없습니다'}</div>`;
 }
 
 function renderEvents() {
@@ -445,7 +453,7 @@ function renderEvents() {
   $('evCount').style.display = evs.length ? '' : 'none';
   const evHtml = (e) =>
     `<div class="well ev ${e.kind} ${e.read === false ? 'unread' : 'seen'}${freshIds.has(e.id) ? ' fresh' : ''}" data-ev="${esc(e.id)}" data-sid="${esc(e.sid || '')}">${icon(e.provider, '', true)}<div style="min-width:0">
-      <div class="top"><b>${e.kind === 'done' ? '완료' : '입력 대기'}</b>${esc(PROVIDERS[e.provider].name)}${e.project ? ' · ' + esc(e.project) : ''}<span>${ago(e.at)}</span></div>
+      <div class="top"><b>${e.kind === 'done' ? '완료' : '입력 대기'}</b>${esc(prov(e.provider).name)}${e.project ? ' · ' + esc(e.project) : ''}<span>${ago(e.at)}</span></div>
       <div class="t">${esc(e.title)}</div>${e.text ? `<div class="x">${esc(e.text)}</div>` : ''}</div></div>`;
   $('events').innerHTML = evs.length
     ? `<div class="sec mint"><i></i>확인하지 않은 알림 <span class="num">${unread.length}</span>${unread.length ? '<button class="pill" id="evReadAll">모두 확인</button>' : ''}</div>` +
@@ -591,6 +599,8 @@ function toast(text) {
 function onState(next) {
   if (next.build && next.build !== PAGE_BUILD && PAGE_BUILD !== '__' + 'BUILD__') { location.reload(); return; }
   data = next;
+  provCache.clear();
+  if (filter !== "all" && !(next.providers || []).some((p) => p.id === filter)) filter = "all";
   const ids = new Set((next.events || []).map((e) => e.id));
   if (seenEvents) {
     const fresh = next.events.filter((e) => !seenEvents.has(e.id));
@@ -598,7 +608,7 @@ function onState(next) {
       freshIds = new Set(fresh.map((e) => e.id));
       const e = fresh[0];
       if (e.kind === 'waiting') wake();
-      toast(`${e.kind === 'done' ? '완료' : '입력 대기'} · ${PROVIDERS[e.provider].name} · ${e.title}`);
+      toast(`${e.kind === 'done' ? '완료' : '입력 대기'} · ${prov(e.provider).name} · ${e.title}`);
       chime();
       $('events').scrollTop = 0;
     }
