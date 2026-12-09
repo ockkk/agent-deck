@@ -591,6 +591,12 @@ function authed(req, url) {
 }
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  // 앱 아이콘은 비밀이 없고, 홈 화면에 추가할 때 쿠키 없이 요청되므로 키 없이 내준다.
+  const im = req.method === 'GET' && /^\/icons\/icon-(180|192|512)\.png$/.exec(url.pathname);
+  if (im) {
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' });
+    return fs.createReadStream(path.join(ROOT, 'public', 'icons', `icon-${im[1]}.png`)).pipe(res);
+  }
   if (!authed(req, url)) { res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('접속 주소의 ?k= 값이 필요합니다. 서버 터미널에 표시된 주소로 열어주세요.'); }
   const cookie = url.searchParams.get('k') ? { 'set-cookie': `deck_k=${config.token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Lax` } : {};
 
@@ -603,7 +609,21 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...cookie });
-    return fs.createReadStream(path.join(ROOT, 'public', 'index.html')).pipe(res);
+    return res.end(fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8').replace('__K__', config.token));
+  }
+  if (url.pathname === '/manifest.webmanifest') {
+    // 홈 화면 앱은 Safari 와 쿠키를 따로 쓰므로 시작 주소에 키를 넣어 둔다.
+    res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({
+      name: 'Agent Deck', short_name: 'Agent Deck', lang: 'ko', description: 'AI 코딩 에이전트 세션 대시보드',
+      start_url: `/?k=${config.token}`, scope: '/', display: 'standalone', orientation: 'any',
+      background_color: '#1a2150', theme_color: '#1a2150',
+      icons: [192, 512].flatMap((n) => ['any', 'maskable'].map((purpose) => ({ src: `/icons/icon-${n}.png`, sizes: `${n}x${n}`, type: 'image/png', purpose }))),
+    }));
+  }
+  if (url.pathname === '/sw.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+    return fs.createReadStream(path.join(ROOT, 'public', 'sw.js')).pipe(res);
   }
   if (url.pathname === '/api/state') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });

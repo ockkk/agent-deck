@@ -9,6 +9,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Agent Deck">
 <meta name="theme-color" content="#1a2150">
+<link rel="manifest" href="/manifest.webmanifest?k=__K__">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
 <style>
   :root {
     --ink: #fff;
@@ -601,6 +604,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 tickClock(); setInterval(tickClock, 1000);
 setInterval(render, 20000);
 connect();
+
+// 서비스 워커는 https 나 localhost 에서만 등록된다 (http 로 붙은 아이패드에서는 건너뛴다).
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 </script>
 </body>
 </html>
