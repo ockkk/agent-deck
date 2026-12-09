@@ -1,0 +1,16 @@
+{
+  "name": "agent-deck",
+  "version": "0.1.0",
+  "description": "iPad dashboard for the AI coding agents running on your Mac (Claude, Codex, OpenBot, Antigravity)",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:ockkk/agent-deck",
+  "bin": { "agent-deck": "server.mjs" },
+  "scripts": {
+    "start": "node server.mjs",
+    "install-service": "node server.mjs --install",
+    "uninstall-service": "node server.mjs --uninstall"
+  },
+  "engines": { "node": ">=22.5" },
+  "os": ["darwin"]
+}

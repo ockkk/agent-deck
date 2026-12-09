@@ -103,7 +103,10 @@
 
   /* 사용량 */
   .well { background: var(--well); border: 1px solid rgba(255,255,255,.16); border-radius: var(--r-row); padding: 13px 14px; }
-  .u-list { display: flex; flex-direction: column; gap: 8px; }
+  .u-list { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+  .u-list::-webkit-scrollbar { display: none; }
+  .u { flex: none; }
+  .u.dense .bar-row { margin-top: 5px; }
   .u { padding: 10px 12px; }
   .u-top { display: flex; align-items: center; gap: 7px; font-weight: 800; font-size: 14.5px; }
   .u-top .ico { width: 24px; height: 24px; border-radius: 8px; box-shadow: none; } .u-top .ico svg { width: 15px; height: 15px; }
@@ -164,8 +167,6 @@
   .ev .t { font-size: 14.5px; font-weight: 800; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .ev .x { font-size: 12.5px; color: var(--ink-2); margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
-  .slack-msg { font-size: 13px; color: var(--ink-2); margin-top: 8px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  .slack-msg b { color: var(--ink); }
 
   /* 버튼 덱 */
   #deck { grid-area: deck; display: flex; gap: 10px; align-items: stretch; padding: 12px; }
@@ -201,6 +202,16 @@
   .pfoot .primary { background: #fff; color: #23265e; border-color: #fff; }
 
   .row { cursor: pointer; }
+  .sec { display: flex; align-items: center; gap: 8px; padding: 2px 4px 0; font-size: 12.5px; font-weight: 800; color: var(--ink-2); }
+  .sec:not(:first-child) { margin-top: 8px; }
+  .sec i { width: 8px; height: 8px; border-radius: 50%; background: #8b8fb8; }
+  .sec.mint i { background: var(--mint); } .sec.amber i { background: var(--amber); }
+  .sec .pill { margin-left: auto; }
+  .none { padding: 2px 4px 4px; font-size: 13px; font-weight: 600; color: var(--ink-3); }
+  .ev { cursor: pointer; }
+  .ev.unread { border-color: rgba(134,242,220,.55); background: rgba(24,28,76,.42); }
+  .ev.unread.waiting { border-color: var(--amber); }
+  .ev.seen { opacity: .62; }
   .key .kt { font-size: 22px; font-weight: 800; line-height: 28px; }
   .key.running { background: rgba(255,155,130,.26); border-color: #ff9b82; }
 
@@ -225,12 +236,12 @@
 
   /* 토스트 */
   #toast {
-    position: fixed; z-index: 5; left: 50%; top: max(18px, env(safe-area-inset-top)); transform: translate(-50%, -140%);
+    position: fixed; z-index: 5; left: 50%; top: max(18px, env(safe-area-inset-top)); transform: translate(-50%, calc(-100% - 60px)); visibility: hidden;
     max-width: min(560px, 90vw); padding: 12px 18px; border-radius: 22px; font-weight: 800; font-size: 15px;
     background: rgba(255,255,255,.94); color: #23265e; box-shadow: 0 18px 50px -12px rgba(8,10,40,.7);
-    transition: transform .45s cubic-bezier(.2,.9,.3,1.2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    transition: transform .45s cubic-bezier(.2,.9,.3,1.2), visibility 0s .45s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  #toast.on { transform: translate(-50%, 0); }
+  #toast.on { transform: translate(-50%, 0); visibility: visible; transition-delay: 0s; }
 
   /* 세로 화면 */
   @media (orientation: portrait) {
@@ -286,7 +297,6 @@
       <div class="head"><h2>알림</h2><span class="pill dim" id="evCount"></span><button class="pill" id="evClear" hidden>지우기</button></div>
       <div class="list" id="events"></div>
     </div>
-    <div class="card" id="slack"></div>
   </section>
   <section class="card" id="deck" hidden>
     <div class="keys" id="keys"></div>
@@ -318,6 +328,7 @@ const PROVIDERS = {
 };
 const STATE = { working: ['작업 중', 'mint'], waiting: ['입력 대기', 'amber'], idle: ['대기', 'dim'] };
 
+const PAGE_BUILD = '__BUILD__'; // 서버가 내려줄 때 채운다. 서버의 값과 달라지면 화면을 새로 고친다.
 let data = null;
 let filter = 'all';
 let seenEvents = null;
@@ -359,7 +370,8 @@ function tickClock() {
     $('sbTime').textContent = `${p(d.getHours())}:${p(d.getMinutes())}`;
     $('sbDate').textContent = date + (w ? ` · ${w.icon} ${w.temp}°` : '');
     const ss = (data && data.sessions) || [], nw = ss.filter((x) => x.state === 'working').length, nq = ss.filter((x) => x.state === 'waiting').length;
-    $('sbState').textContent = nq ? `입력 대기 ${nq} · 작업 ${nw}` : nw ? `작업 중 ${nw}` : '모든 작업 완료';
+    const nu = ((data && data.events) || []).filter((x) => x.read === false).length;
+    $('sbState').textContent = (nq ? `입력 대기 ${nq} · 작업 ${nw}` : nw ? `작업 중 ${nw}` : '모든 작업 완료') + (nu ? ` · 미확인 알림 ${nu}` : '');
     $('sbState').className = 'st' + (nq ? ' amber' : '');
     if (d.getSeconds() === 0) $('sbBox').style.transform = `translate(${Math.round(Math.random() * 80 - 40)}px, ${Math.round(Math.random() * 80 - 40)}px)`; // 화면 잔상 방지
   }
@@ -385,13 +397,14 @@ function tickTimers() {
   });
 }
 
+const barNote = (b) => [b.tag, b.sub || (b.resetAt ? until(b.resetAt) : '')].filter(Boolean).join(' · ');
 function renderUsage() {
   const list = data.usage || [];
   $('usageBody').innerHTML = list.length ? list.map((u) =>
-    `<div class="well u"><div class="u-top"><div class="ico">${PROVIDERS[u.id].svg}</div>${esc(u.name)}${u.plan ? `<span class="plan">${esc(u.plan)}</span>` : ''}` +
+    `<div class="well u${u.bars.length > 3 ? ' dense' : ''}"><div class="u-top"><div class="ico">${PROVIDERS[u.id].svg}</div>${esc(u.name)}${u.plan ? `<span class="plan">${esc(u.plan)}</span>` : ''}` +
     (u.live ? `<span class="livep"><i></i>작업 <span class="num">${u.live}</span></span>` : u.asOf ? `<span class="asof">${ago(u.asOf)} 기준</span>` : '') + `</div>` +
-    u.bars.map((b) => `<div class="bar-row"><span class="lab">${esc(b.label)}</span><div class="bar${b.pct >= 80 ? ' hot' : ''}"><span style="width:${Math.min(100, b.pct)}%"></span></div><span class="pct num">${Math.round(b.pct)}%</span>${b.sub ? `<span class="reset">${esc(b.sub)}</span>` : b.resetAt ? `<span class="reset">${until(b.resetAt)}</span>` : ''}</div>`).join('') +
-    (u.stats.length ? `<div class="stats">${u.stats.map((s) => `<div class="stat"><span class="v num">${esc(s.value)}</span><span class="k">${esc(s.label)}</span></div>`).join('')}</div>` : '') +
+    u.bars.map((b) => `<div class="bar-row"><span class="lab">${esc(b.label)}</span><div class="bar${b.pct >= 80 ? ' hot' : ''}"><span style="width:${Math.min(100, b.pct)}%"></span></div><span class="pct num">${Math.round(b.pct)}%</span>${barNote(b) ? `<span class="reset">${esc(barNote(b))}</span>` : ''}</div>`).join('') +
+    (u.stats.length && u.bars.length < 4 ? `<div class="stats">${u.stats.map((s) => `<div class="stat"><span class="v num">${esc(s.value)}</span><span class="k">${esc(s.label)}</span></div>`).join('')}</div>` : '') +
     `</div>`).join('') : '<div class="empty">사용량 정보가 없습니다</div>';
 }
 
@@ -402,9 +415,9 @@ function renderSessions() {
     (n('waiting') ? `<span class="pill amber">입력 대기 <span class="num">${n('waiting')}</span></span> ` : '') +
     `<span class="pill dim">대기 <span class="num">${n('idle')}</span></span>`;
   $('filters').innerHTML = `<button class="tab" data-f="all" aria-pressed="${filter === 'all'}">전체 <b class="num">${all.length}</b></button>` +
-    Object.entries(PROVIDERS).map(([id, p]) => `<button class="tab" data-f="${id}" aria-pressed="${filter === id}">${p.name} <b class="num">${all.filter((s) => s.provider === id).length}</b></button>`).join('');
+    Object.entries(PROVIDERS).filter(([id]) => !data.providers || data.providers.includes(id) || all.some((x) => x.provider === id)).map(([id, p]) => `<button class="tab" data-f="${id}" aria-pressed="${filter === id}">${p.name} <b class="num">${all.filter((s) => s.provider === id).length}</b></button>`).join('');
   const rows = all.filter((s) => filter === 'all' || s.provider === filter);
-  $('sessions').innerHTML = rows.length ? rows.map((s) => {
+  const rowHtml = (s) => {
     const [label, tone] = STATE[s.state];
     const live = s.state !== 'idle';
     return `<div class="well row${live ? ' live' : ''}" data-id="${esc(s.id)}">${icon(s.provider, s.state)}
@@ -413,32 +426,32 @@ function renderSessions() {
         ${s.summary ? `<div class="ln sum"><em>요약</em><span>${esc(s.summary)}</span></div>` : ''}
         <div class="meta">${esc([s.app, s.project, s.model].filter(Boolean).join(' · '))}</div></div>
       <div class="side"><span class="pill ${tone}">${label}</span><span class="ago">${s.state === 'working' && s.since ? elapsed(s.since) : ago(s.updatedAt)}</span></div></div>`;
-  }).join('') : '<div class="empty">표시할 세션이 없습니다</div>';
+  };
+  // 상태별로 묶어 보여준다: 입력 대기(있을 때만) → 작업 중 → 대기.
+  const group = (st, title, tone, always) => {
+    const list = rows.filter((s) => s.state === st);
+    if (!list.length && !always) return '';
+    return `<div class="sec ${tone}"><i></i>${title} <span class="num">${list.length}</span></div>` + (list.length ? list.map(rowHtml).join('') : `<div class="none">${title}인 세션이 없습니다</div>`);
+  };
+  $('sessions').innerHTML = rows.length ? group('waiting', '입력 대기', 'amber') + group('working', '작업 중', 'mint', true) + group('idle', '대기', 'dim') : `<div class="empty">${data.providers && !data.providers.length ? '이 맥에서 에이전트 기록을 찾지 못했습니다.<br>Claude · Codex · OpenBot · agy 를 한 번 실행하면 나타납니다.' : '표시할 세션이 없습니다'}</div>`;
 }
 
 function renderEvents() {
   const evs = data.events || [];
-  const dayStart = new Date(new Date().toDateString()).getTime();
-  const doneToday = evs.filter((e) => e.kind === 'done' && e.at >= dayStart).length;
+  const unread = evs.filter((e) => e.read === false), seen = evs.filter((e) => e.read !== false);
   $('evClear').hidden = !evs.length;
-  $('evCount').textContent = evs.length ? `오늘 완료 ${doneToday}` : '';
+  $('evCount').textContent = `미확인 ${unread.length}`;
+  $('evCount').className = 'pill ' + (unread.length ? 'mint' : 'dim');
   $('evCount').style.display = evs.length ? '' : 'none';
-  $('events').innerHTML = evs.length ? evs.map((e) =>
-    `<div class="well ev ${e.kind}${freshIds.has(e.id) ? ' fresh' : ''}">${icon(e.provider, '', true)}<div style="min-width:0">
+  const evHtml = (e) =>
+    `<div class="well ev ${e.kind} ${e.read === false ? 'unread' : 'seen'}${freshIds.has(e.id) ? ' fresh' : ''}" data-ev="${esc(e.id)}" data-sid="${esc(e.sid || '')}">${icon(e.provider, '', true)}<div style="min-width:0">
       <div class="top"><b>${e.kind === 'done' ? '완료' : '입력 대기'}</b>${esc(PROVIDERS[e.provider].name)}${e.project ? ' · ' + esc(e.project) : ''}<span>${ago(e.at)}</span></div>
-      <div class="t">${esc(e.title)}</div>${e.text ? `<div class="x">${esc(e.text)}</div>` : ''}</div></div>`).join('')
+      <div class="t">${esc(e.title)}</div>${e.text ? `<div class="x">${esc(e.text)}</div>` : ''}</div></div>`;
+  $('events').innerHTML = evs.length
+    ? `<div class="sec mint"><i></i>확인하지 않은 알림 <span class="num">${unread.length}</span>${unread.length ? '<button class="pill" id="evReadAll">모두 확인</button>' : ''}</div>` +
+      (unread.length ? unread.map(evHtml).join('') : '<div class="none">새 알림이 없습니다</div>') +
+      (seen.length ? `<div class="sec dim"><i></i>확인한 알림 <span class="num">${seen.length}</span></div>` + seen.map(evHtml).join('') : '')
     : '<div class="empty">아직 알림이 없습니다.<br>작업이 끝나면 여기에 표시됩니다.</div>';
-}
-
-function renderSlack() {
-  const s = data.slack || {};
-  const status = s.error ? `<span class="pill amber">오류</span>` : s.webhook || s.reading ? `<span class="pill mint">연결됨</span>` : `<span class="pill dim">미연결</span>`;
-  let body;
-  if (s.error) body = `<div class="note">${esc(s.error)}</div>`;
-  else if (!s.webhook && !s.reading) body = `<div class="note">config.json의 slack.webhookUrl에 Webhook 주소를 넣으면 완료·입력 대기 알림이 Slack으로 전송됩니다.</div>`;
-  else body = (s.webhook ? `<div class="note">완료 알림 전송 켜짐 · 이번 실행에서 <span class="num">${s.sent}</span>건 전송</div>` : '') +
-    (s.messages || []).slice(0, 3).map((m) => `<div class="slack-msg"><b>#${esc(m.channel)}</b> ${esc(m.text)}</div>`).join('');
-  $('slack').innerHTML = `<div class="head" style="margin-bottom:4px"><h2>Slack</h2>${status}</div>${body}`;
 }
 
 function renderMac() {
@@ -536,10 +549,31 @@ $('editor').addEventListener('click', async (e) => {
   }
 });
 
-function render() { if (!data) return; renderUsage(); renderSessions(); renderEvents(); renderSlack(); renderMac(); renderDeck(); }
+function render() { if (!data) return; renderUsage(); renderSessions(); renderEvents(); renderMac(); renderDeck(); }
+
+// 아이패드는 화면을 터치하는 순간에만 소리를 켤 수 있고, 앱이 뒤로 갔다 오면 다시 멈춘다.
+// 그래서 터치할 때마다 소리 장치를 깨워 두고, 알림음을 낼 때도 멈춰 있으면 먼저 깨운다.
+let audioPrimed = false;
+function unlockAudio() {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; // 무음 모드에서도 알림음이 나게
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') audio.resume().catch(() => {});
+    if (!audioPrimed) { // 터치 중에 (들리지 않는) 소리를 한 번 내야 이후 재생이 풀린다
+      const src = audio.createBufferSource(); src.buffer = audio.createBuffer(1, 1, 22050); src.connect(audio.destination); src.start(0);
+      audioPrimed = true;
+    }
+  } catch {}
+}
+for (const type of ['pointerdown', 'touchend', 'keydown']) document.addEventListener(type, unlockAudio, { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && audio && audio.state !== 'running') audio.resume().catch(() => {}); });
 
 function chime() {
   if (!sound || !audio) return;
+  if (audio.state !== 'running') { audio.resume().then(playChime).catch(() => {}); return; }
+  playChime();
+}
+function playChime() {
   const t = audio.currentTime;
   [880, 1318.5].forEach((f, i) => {
     const o = audio.createOscillator(), g = audio.createGain();
@@ -555,6 +589,7 @@ function toast(text) {
 }
 
 function onState(next) {
+  if (next.build && next.build !== PAGE_BUILD && PAGE_BUILD !== '__' + 'BUILD__') { location.reload(); return; }
   data = next;
   const ids = new Set((next.events || []).map((e) => e.id));
   if (seenEvents) {
@@ -582,11 +617,20 @@ function connect() {
 
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
-  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {} }
+  unlockAudio();
   lockScreenOn();
   if (e.target.id === 'sheet') $('sheet').hidden = true;
   const row = e.target.closest('.row[data-id]');
   if (row) return openSheet(row.dataset.id);
+  const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+  if (b && b.id === 'evReadAll') return post('/api/events/read', { all: true });
+  const ev = e.target.closest('.ev[data-ev]');
+  if (ev) {
+    // 알림을 누르면 확인한 것으로 바꾸고, 해당 세션이 아직 목록에 있으면 상세를 연다.
+    if (ev.classList.contains('unread')) post('/api/events/read', { id: ev.dataset.ev });
+    if (ev.dataset.sid && (data.sessions || []).some((x) => x.id === ev.dataset.sid)) openSheet(ev.dataset.sid);
+    return;
+  }
   if (!b) return;
   if (b.id === 'shClose') $('sheet').hidden = true;
   else if (b.id === 'evClear') fetch('/api/events/clear', { method: 'POST' });

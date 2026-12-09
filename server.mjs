@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // Agent Deck — 이 맥의 Claude / Codex / OpenBot / agy 세션을 읽어 아이패드 대시보드로 보여주는 서버.
 // 읽기 전용이고 외부 패키지가 필요 없다 (Node 22.5+ 의 node:sqlite 사용).
 import http from 'node:http';
@@ -8,11 +9,18 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+
+let DatabaseSync;
+try { ({ DatabaseSync } = await import('node:sqlite')); } catch {
+  console.error(`Agent Deck은 Node.js 22.5 이상이 필요합니다 (지금: ${process.version}). https://nodejs.org 에서 새 버전을 설치해 주세요.`);
+  process.exit(1);
+}
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const HOME = os.homedir();
 const DATA = path.join(ROOT, 'data');
+const ARGS = process.argv.slice(2);
+const argValue = (name) => { const i = ARGS.indexOf(name); return i >= 0 ? ARGS[i + 1] : undefined; };
 fs.mkdirSync(DATA, { recursive: true });
 
 // ---------- 설정 ----------
@@ -27,17 +35,12 @@ const DEFAULTS = {
   // true 면 이 맥에 저장된 Claude(키체인)·Antigravity 로그인으로 각 회사 서버에서 실제 한도를 5분마다 조회한다.
   // 토큰은 조회에만 쓰고 저장하거나 화면으로 보내지 않는다. 비공식 조회라 언제든 막힐 수 있다.
   liveLimits: false,
-  slack: {
-    webhookUrl: '', // 완료·입력 대기 알림을 보낼 Incoming Webhook
-    notifyOn: ['done', 'waiting'],
-    botToken: '', // 채널 최근 글을 대시보드에 표시할 때만 필요 (channels:history 권한)
-    channels: [], // [{ "id": "C0123456", "name": "dev" }]
-  },
 };
+
 function loadConfig() {
   let user = {};
   try { user = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch {}
-  const cfg = { ...DEFAULTS, ...user, slack: { ...DEFAULTS.slack, ...(user.slack || {}) }, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) } };
+  const cfg = { ...DEFAULTS, ...user, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) } };
   if (!cfg.token) {
     cfg.token = crypto.randomBytes(12).toString('hex');
     fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
@@ -45,6 +48,8 @@ function loadConfig() {
   return cfg;
 }
 let config = loadConfig();
+// --port 또는 PORT 환경변수가 config.json 보다 우선한다.
+const PORT = Number(argValue('--port') || process.env.PORT) || config.port;
 fs.watchFile(CONFIG_PATH, { interval: 2000 }, () => { config = loadConfig(); });
 
 // ---------- 공통 도구 ----------
@@ -233,6 +238,9 @@ function codexTail(file) {
     if (!limits && p.type === 'token_count' && p.rate_limits) limits = { ...p.rate_limits, at: Date.parse(l.timestamp) || mtime };
     if (running !== null && limits) break;
   }
+  // 턴이 길면 시작 기록(task_started)이 읽는 범위 밖으로 밀려난다. 끝난 뒤에는 다음 시작 전까지 아무것도 쓰이지 않으므로,
+  // 범위 안에 시작·종료 기록이 하나도 없는데 기록이 이어지고 있다면 아직 진행 중인 턴이다.
+  if (running === null && lines.length) running = true;
   return { running: !!running, summary, limits, mtime };
 }
 let codexLimits = null;
@@ -271,7 +279,18 @@ function openbotTail(threadId) {
   }
   return { state: 'idle', mtime };
 }
+const OPENBOT_DB = path.join(HOME, 'Library', 'Application Support', 'OpenBot', 'openbot.db');
+function collectOpenBotDb() {
+  return query(OPENBOT_DB, `select t.thread_id as id, t.title, t.active_turn_id as turn, t.updated_at as ts, a.model, json_extract(a.agent_json, '$.name') as agent,
+      (select status from projection_turns u where u.thread_id = t.thread_id order by u.started_at desc limit 1) as last
+    from projection_threads t left join projection_agents a on a.agent_id = t.agent_id order by t.updated_at desc limit 30`).map((r) => ({
+    id: 'openbot:' + r.id, provider: 'openbot', app: 'OpenBot',
+    title: clip(r.title, 80) || r.agent || '봇', project: r.agent || '', state: r.turn ? 'working' : 'idle',
+    updatedAt: Date.parse(r.ts) || 0, request: '', summary: r.last === 'failed' ? '마지막 실행이 오류로 끝났습니다.' : '', model: r.model || '',
+  }));
+}
 function collectOpenBot() {
+  if (statOf(OPENBOT_DB)) return collectOpenBotDb();
   const bots = readJson(path.join(OPENBOT, 'bots.json'), []);
   const out = [];
   for (const b of Array.isArray(bots) ? bots : []) {
@@ -360,22 +379,61 @@ async function pollClaudeLimits() {
   const tier = /max_(\d+x)/.exec(o.rateLimitTier || '')?.[1];
   claudeApi = { plan: [o.subscriptionType, tier].filter(Boolean).join(' '), bars, at: Date.now() };
 }
-async function pollAgyLimits() {
+// agy CLI의 사용량 명령. 묶음(Gemini / Claude·GPT)마다 5시간·주간 값을 모두 준다.
+const agyCliUsage = () => new Promise((resolve, reject) => {
+  const bin = [path.join(HOME, '.local', 'bin', 'agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy'].find((p) => fs.existsSync(p)) || 'agy';
+  execFile(bin, ['usage', '--json'], { timeout: 30_000, cwd: HOME, maxBuffer: 1 << 20 }, (e, out) => {
+    if (e) return reject(new Error('agy usage 명령이 실패했습니다'));
+    try {
+      const groups = JSON.parse(out).command?.data?.groups;
+      if (!Array.isArray(groups)) throw new Error('형식');
+      resolve(groups.map((g) => ({ displayName: g.name, buckets: (g.buckets || []).filter((k) => !k.disabled).map((k) => ({ window: k.window, remainingFraction: k.remaining_fraction, resetTime: k.reset_time })) })));
+    } catch { reject(new Error('agy usage 결과를 읽지 못했습니다')); }
+  });
+});
+const agyBars = (groups, fallbackReset = {}) => {
+  const bars = [];
+  for (const g of groups) {
+    const tag = String(g.displayName || '').replace(/\s*models$/i, '').replace(/\s+and\s+/i, '·');
+    for (const k of [...(g.buckets || [])].sort((x, y) => (x.window === 'weekly') - (y.window === 'weekly'))) {
+      const label = k.window === 'weekly' ? '주간' : k.window === '5h' ? '5시간' : String(k.window || '');
+      const reset = Date.parse(k.resetTime);
+      // 아직 안 쓴 한도는 초기화 시각이 1970년으로 온다.
+      bars.push({ label, tag, pct: 100 * (1 - (k.remainingFraction ?? 0)), resetAt: reset > 1e12 ? reset : (k.window === '5h' && fallbackReset[tag]) || 0 });
+    }
+  }
+  return bars;
+};
+async function agyApiQuota() {
   const t = readJson(path.join(HOME, '.gemini', 'antigravity-acp', 'antigravity-oauth-token'))?.token;
   if (!t?.access_token || Date.parse(t.expiry) < Date.now()) throw new Error('Antigravity 로그인 토큰이 만료됐습니다');
   const post = (m, body) => getJson(`https://daily-cloudcode-pa.googleapis.com/v1internal:${m}`, { method: 'POST', headers: { authorization: `Bearer ${t.access_token}`, 'content-type': 'application/json', 'user-agent': 'antigravity' }, body: JSON.stringify(body) });
   const who = await post('loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } });
   const project = who.cloudaicompanionProject?.id || who.cloudaicompanionProject;
-  const list = await post('fetchAvailableModels', project ? { project } : {});
-  const bars = [];
-  for (const [prefix, label] of [['gemini', 'Gemini'], ['claude', 'Claude']]) {
-    // 같은 계열 모델 가운데 가장 적게 남은 것을 그 계열의 값으로 쓴다.
-    const worst = Object.entries(list.models || {}).filter(([id, m]) => id.startsWith(prefix) && m.quotaInfo?.resetTime)
-      .map(([, m]) => m.quotaInfo).sort((a, b) => (a.remainingFraction ?? 0) - (b.remainingFraction ?? 0))[0];
-    if (worst) bars.push({ label, pct: 100 * (1 - (worst.remainingFraction ?? 0)), resetAt: Date.parse(worst.resetTime) || 0 });
-  }
-  agyApi = { plan: who.paidTier?.name || who.currentTier?.name || '', bars, at: Date.now() };
+  return { plan: who.paidTier?.name || who.currentTier?.name || '', post, project };
 }
+async function pollAgyLimits() {
+  // 요금제 이름은 로그인 토큰으로만 알 수 있다. 실패해도 막대는 CLI로 그린다.
+  const api = await agyApiQuota().catch(() => null);
+  const plan = api?.plan || agyApi?.plan || '';
+  let bars;
+  try { bars = agyBars(await agyCliUsage()); } catch (cliError) {
+    if (!api) throw cliError;
+    // CLI가 없으면 예전 방식: 모델별 5시간 값 + Claude·GPT 묶음 요약 (Gemini 주간은 여기 없다).
+    const list = await api.post('fetchAvailableModels', api.project ? { project: api.project } : {});
+    const worst = (prefix) => Object.entries(list.models || {}).filter(([id, m]) => id.startsWith(prefix) && m.quotaInfo?.resetTime)
+      .map(([, m]) => m.quotaInfo).sort((x, y) => (x.remainingFraction ?? 0) - (y.remainingFraction ?? 0))[0];
+    const gem = worst('gemini'), cla = worst('claude');
+    bars = gem ? [{ label: '5시간', tag: 'Gemini', pct: 100 * (1 - (gem.remainingFraction ?? 0)), resetAt: Date.parse(gem.resetTime) || 0 }] : [];
+    const summary = await api.post('retrieveUserQuotaSummary', api.project ? { project: api.project } : {}).catch(() => null);
+    bars.push(...agyBars(summary?.groups || [], cla ? { 'Claude·GPT': Date.parse(cla.resetTime) || 0 } : {}));
+  }
+  agyApi = { plan, bars, at: Date.now() };
+}
+// 이 맥에 흔적이 있는 에이전트만 화면에 보여준다.
+const installedProviders = () => [
+  ['claude', statOf(CLAUDE)], ['codex', statOf(CODEX)], ['openbot', statOf(OPENBOT_DB) || statOf(OPENBOT)], ['agy', AGY_DIRS.some((d) => statOf(d))],
+].filter(([, on]) => on).map(([id]) => id);
 const limitErrors = {};
 function pollLimits() {
   if (!config.liveLimits) { claudeApi = agyApi = null; return; }
@@ -449,7 +507,8 @@ function buildUsage(sessions) {
     stats: [{ label: '오늘 대화', value: String(ag.convs) }, { label: '이번 주 스텝', value: String(ag.week) }],
   });
   for (const u of usage) u.live = live(u.id);
-  return usage;
+  const have = installedProviders();
+  return usage.filter((u) => have.includes(u.id));
 }
 
 // ---------- 맥 상태 ----------
@@ -475,19 +534,19 @@ let events = readJson(EVENTS_PATH, []);
 let prevStates = null;
 const APP = { claude: 'Claude', codex: 'Codex', openbot: 'OpenBot', agy: 'agy' };
 function addEvent(kind, s, at = Date.now(), announce = true) {
-  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, title: s.title, project: s.project, text: s.summary || '' };
+  // read: 화면에서 확인했는지. 처음 켤 때 채워 넣는 지난 기록은 확인한 것으로 둔다.
+  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, sid: s.id, title: s.title, project: s.project, text: s.summary || '', read: !announce };
   events.unshift(ev);
   events = events.slice(0, 60);
   if (announce) {
     fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
-    notifySlack(ev);
   }
 }
 function diffEvents(sessions) {
   if (!prevStates) {
     prevStates = new Map();
     if (!events.length) {
-      // 처음 켰을 때는 최근 6시간 안에 끝난 작업으로 목록을 채운다 (Slack 으로는 보내지 않음).
+      // 처음 켰을 때는 최근 6시간 안에 끝난 작업으로 목록을 채운다.
       sessions.filter((s) => s.state === 'idle' && Date.now() - s.updatedAt < 6 * 3600_000)
         .sort((a, b) => a.updatedAt - b.updatedAt).slice(-12)
         .forEach((s) => addEvent('done', s, s.updatedAt, false));
@@ -503,33 +562,6 @@ function diffEvents(sessions) {
   prevStates = new Map(sessions.map((s) => [s.id, s.state]));
 }
 
-// ---------- Slack ----------
-const slack = { connected: false, error: '', messages: [], sent: 0 };
-function notifySlack(ev) {
-  const url = config.slack.webhookUrl;
-  if (!url || !config.slack.notifyOn.includes(ev.kind)) return;
-  const head = ev.kind === 'done' ? ':white_check_mark: 완료' : ':raised_hand: 입력 대기';
-  const text = `${head} · *${APP[ev.provider]}* · ${ev.title}${ev.project ? ` (${ev.project})` : ''}${ev.text ? `\n> ${clip(ev.text, 200)}` : ''}`;
-  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
-    .then((r) => { if (r.ok) { slack.sent++; slack.error = ''; } else slack.error = 'Webhook 응답 ' + r.status; })
-    .catch((e) => { slack.error = 'Webhook 전송 실패: ' + e.message; });
-}
-async function pollSlack() {
-  const { botToken, channels } = config.slack;
-  if (!botToken || !channels?.length) { slack.messages = []; return; }
-  const all = [];
-  try {
-    for (const ch of channels) {
-      const r = await fetch(`https://slack.com/api/conversations.history?channel=${encodeURIComponent(ch.id)}&limit=5`, { headers: { authorization: 'Bearer ' + botToken } });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.error || 'slack error');
-      for (const m of j.messages || []) all.push({ channel: ch.name || ch.id, text: clip(m.text, 200), at: Math.round(Number(m.ts) * 1000), user: m.username || m.user || '' });
-    }
-    slack.messages = all.sort((a, b) => b.at - a.at).slice(0, 8);
-    slack.error = '';
-  } catch (e) { slack.error = 'Slack 읽기 실패: ' + e.message; }
-}
-
 // ---------- 버튼 덱 ----------
 // 아이패드는 "몇 번 버튼을 눌렀다"만 보낼 수 있고, 버튼이 실제로 하는 일은 이 맥에서만 정하고 바꿀 수 있다.
 const DECK_PATH = path.join(ROOT, 'deck.json');
@@ -537,14 +569,16 @@ const DECK_TYPES = ['app', 'url', 'shortcut', 'shell', 'ipad', 'timer'];
 // 맥에서 임의 명령을 돌릴 수 있는 종류. 이 종류의 버튼 내용은 맥에서 연 화면에서만 만들고 바꿀 수 있다.
 const MAC_ONLY_TYPES = ['shortcut', 'shell'];
 const DECK_COLORS = ['mint', 'blue', 'violet', 'pink', 'amber', 'coral'];
+// 처음 실행할 때의 버튼: 이 맥에 설치된 앱만 넣는다.
+const hasApp = (name) => ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(HOME, 'Applications')].some((d) => statOf(path.join(d, name + '.app')));
 const DEFAULT_DECK = [
-  { id: 'claude', label: 'Claude', icon: '✳️', color: 'coral', type: 'app', value: 'Claude' },
-  { id: 'openbot', label: 'OpenBot', icon: '⚡️', color: 'pink', type: 'app', value: 'OpenBot' },
-  { id: 'slack', label: 'Slack', icon: '💬', color: 'violet', type: 'app', value: 'Slack' },
-  { id: 'ghostty', label: '터미널', icon: '⌨️', color: 'blue', type: 'app', value: 'Ghostty' },
-  { id: 'aside', label: 'Aside', icon: '🌐', color: 'mint', type: 'app', value: 'Aside' },
-  { id: 'focus', label: '집중', icon: '⏱️', color: 'coral', type: 'timer', value: '25' },
-];
+  ['Claude', '✳️', 'coral'], ['Codex', '🌀', 'blue'], ['OpenBot', '⚡️', 'pink'], ['Antigravity', '🪐', 'violet'],
+  ['Cursor', '🖱️', 'mint'], ['Visual Studio Code', '🧩', 'blue', 'VS Code'], ['Slack', '💬', 'violet'],
+].filter(([app]) => hasApp(app)).slice(0, 5).map(([app, icon, color, label]) => ({ id: app.toLowerCase().replace(/\s+/g, '-'), label: label || app, icon, color, type: 'app', value: app }))
+  .concat([
+    { id: 'terminal', label: '터미널', icon: '⌨️', color: 'blue', type: 'app', value: ['Ghostty', 'iTerm', 'Warp'].find(hasApp) || 'Terminal' },
+    { id: 'focus', label: '집중', icon: '⏱️', color: 'coral', type: 'timer', value: '25' },
+  ]);
 function cleanDeck(list) {
   if (!Array.isArray(list)) throw new Error('buttons 배열이 필요합니다');
   return list.slice(0, 24).map((b) => ({
@@ -599,7 +633,7 @@ async function pollWeather() {
 }
 
 // ---------- 상태 조립 ----------
-let state = { sessions: [], usage: [], events: [], deck: [], mac, slack: {}, at: 0 };
+let state = { sessions: [], usage: [], events: [], deck: [], mac, at: 0 };
 let stateJson = '';
 const clients = new Set();
 const ORDER = { waiting: 0, working: 1, idle: 2 };
@@ -618,12 +652,8 @@ function tick() {
   const sessions = all.filter((s) => s.state !== 'idle' || s.updatedAt >= cutoff)
     .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.updatedAt - a.updatedAt).slice(0, 40);
   state = {
-    sessions, events, mac, at: Date.now(), deck: publicDeck(), weather,
+    sessions, events, mac, at: Date.now(), deck: publicDeck(), weather, build: pageBuild(), providers: installedProviders(),
     usage: safe(() => buildUsage(all), state.usage),
-    slack: {
-      webhook: !!config.slack.webhookUrl, reading: !!(config.slack.botToken && config.slack.channels?.length),
-      error: slack.error, sent: slack.sent, messages: slack.messages,
-    },
   };
   const json = JSON.stringify({ ...state, at: 0 });
   if (json !== stateJson) {
@@ -642,6 +672,10 @@ function authed(req, url) {
   const a = Buffer.from(k), b = Buffer.from(config.token);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+// 화면 파일이 바뀌면 값이 달라진다. 열려 있는 화면은 이 값이 자기 것과 다르면 스스로 새로 고친다
+// (홈 화면 앱에는 새로고침 버튼이 없기 때문).
+const INDEX_PATH = path.join(ROOT, 'public', 'index.html');
+const pageBuild = () => { try { const st = fs.statSync(INDEX_PATH); return `${Math.round(st.mtimeMs)}-${st.size}`; } catch { return '0'; } };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   // 앱 아이콘은 비밀이 없고, 홈 화면에 추가할 때 쿠키 없이 요청되므로 키 없이 내준다.
@@ -662,7 +696,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...cookie });
-    return res.end(fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8').replace('__K__', config.token));
+    return res.end(fs.readFileSync(INDEX_PATH, 'utf8').replace('__K__', config.token).replace('__BUILD__', pageBuild()));
   }
   if (url.pathname === '/manifest.webmanifest') {
     // 홈 화면 앱은 Safari 와 쿠키를 따로 쓰므로 시작 주소에 키를 넣어 둔다.
@@ -715,6 +749,16 @@ const server = http.createServer((req, res) => {
     }).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
     return;
   }
+  if (url.pathname === '/api/events/read' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(403, { ok: false });
+    readBody(req).then((body) => {
+      for (const e of events) if (body.all || e.id === body.id) e.read = true;
+      fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
+      tick();
+      json(200, { ok: true });
+    }).catch(() => json(400, { ok: false }));
+    return;
+  }
   if (url.pathname === '/api/events/clear' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false });
     events = [];
@@ -753,17 +797,75 @@ const server = http.createServer((req, res) => {
   res.writeHead(404).end();
 });
 
-sampleMac(); sampleBattery(); scanClaudeTokens().then(tick).catch((e) => console.error('[tokens]', e.message)); tick(); pollSlack(); pollWeather().then(tick);
+// ---------- 명령줄 ----------
+const AGENT_LABEL = 'com.agent-deck.server';
+const AGENT_PLIST = path.join(HOME, 'Library', 'LaunchAgents', AGENT_LABEL + '.plist');
+const launchctl = (...args) => new Promise((resolve) => execFile('launchctl', args, (e) => resolve(!e)));
+const xml = (v) => String(v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+if (ARGS.includes('--help') || ARGS.includes('-h')) {
+  console.log(`Agent Deck
+
+  node server.mjs               서버 실행
+  node server.mjs --port 9000   다른 포트로 실행
+  node server.mjs --install     맥에 로그인할 때 자동으로 실행되게 등록 (바로 시작됨)
+  node server.mjs --uninstall   자동 실행 해제`);
+  process.exit(0);
+}
+if (ARGS.includes('--install') || ARGS.includes('--uninstall')) {
+  if (process.platform !== 'darwin') { console.error('자동 실행 등록은 macOS에서만 됩니다.'); process.exit(1); }
+  const domain = 'gui/' + process.getuid();
+  if (await launchctl('bootout', domain, AGENT_PLIST)) await new Promise((r) => setTimeout(r, 1500)); // 내려갈 시간을 준다
+  if (ARGS.includes('--uninstall')) {
+    fs.rmSync(AGENT_PLIST, { force: true });
+    console.log('자동 실행을 해제했습니다.');
+  } else {
+    const log = path.join(DATA, 'server.log');
+    // launchd 는 PATH 가 짧아서 agy 같은 명령을 못 찾는다. 지금 셸의 PATH 를 넘겨준다.
+    fs.mkdirSync(path.dirname(AGENT_PLIST), { recursive: true });
+    fs.writeFileSync(AGENT_PLIST, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${AGENT_LABEL}</string>
+  <key>ProgramArguments</key><array><string>${xml(process.execPath)}</string><string>${xml(path.join(ROOT, 'server.mjs'))}</string></array>
+  <key>WorkingDirectory</key><string>${xml(ROOT)}</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(process.env.PATH || '/usr/bin:/bin')}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${xml(log)}</string>
+  <key>StandardErrorPath</key><string>${xml(log)}</string>
+</dict></plist>
+`);
+    const ok = await launchctl('bootstrap', domain, AGENT_PLIST);
+    console.log(ok ? `자동 실행을 등록했습니다. 지금부터 백그라운드에서 돌고, 로그인할 때마다 켜집니다.\n  로그: ${log}` : '등록에 실패했습니다. 이미 다른 Agent Deck이 같은 포트로 실행 중인지 확인해 주세요.');
+    printAddresses();
+  }
+  process.exit(0);
+}
+function printAddresses() {
+  // 169.254.x 는 연결이 안 된 인터페이스의 임시 주소라 뺀다. 100.64~127.x 는 Tailscale 주소다.
+  const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map((i) => i.address);
+  const tailscale = (ip) => { const [x, y] = ip.split('.').map(Number); return x === 100 && y >= 64 && y <= 127; };
+  console.log(`  이 맥:    http://localhost:${PORT}/`);
+  for (const ip of ips) console.log(`  아이패드: http://${ip}:${PORT}/?k=${config.token}${tailscale(ip) ? '   (Tailscale, 밖에서도 접속)' : '   (같은 와이파이)'}`);
+  if (!ips.length) console.log('  (네트워크에 연결되어 있지 않아 아이패드용 주소가 없습니다)');
+}
+
+sampleMac(); sampleBattery(); scanClaudeTokens().then(tick).catch((e) => console.error('[tokens]', e.message)); tick(); pollWeather().then(tick);
 setInterval(tick, 3000);
 setInterval(() => { sampleMac(); }, 5000);
 setInterval(() => { scanClaudeTokens().catch(() => {}); sampleBattery(); }, 20000);
-setInterval(pollSlack, 30000);
 setInterval(pollWeather, 15 * 60_000);
 pollLimits(); setInterval(pollLimits, 5 * 60_000);
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000);
 
-server.listen(config.port, '0.0.0.0', () => {
-  const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
-  console.log(`Agent Deck 실행 중\n  이 맥:   http://localhost:${config.port}/`);
-  for (const ip of ips) console.log(`  아이패드: http://${ip}:${config.port}/?k=${config.token}`);
+server.on('error', (e) => {
+  console.error(e.code === 'EADDRINUSE' ? `${PORT}번 포트를 이미 쓰고 있습니다. Agent Deck이 이미 켜져 있거나, --port 로 다른 포트를 지정해 주세요.` : e.message);
+  process.exit(1);
+});
+server.listen(PORT, '0.0.0.0', () => {
+  const found = installedProviders();
+  console.log('Agent Deck 실행 중');
+  printAddresses();
+  console.log(found.length ? `  찾은 에이전트: ${found.join(', ')}` : '  이 맥에서 Claude · Codex · OpenBot · agy 기록을 찾지 못했습니다. 에이전트를 한 번 실행하면 나타납니다.');
+  console.log('  아이패드 Safari에서 위 주소를 열고, 공유 → "홈 화면에 추가"를 하세요. 끄려면 Ctrl+C');
 });
