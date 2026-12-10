@@ -69,8 +69,8 @@
     min-height: 0; min-width: 0;
   }
   .card.grow { flex: 1; display: flex; flex-direction: column; }
-  .head { display: flex; align-items: center; gap: 8px; margin: 0 4px 12px; }
-  .head h2 { font-size: 17px; font-weight: 800; margin: 0; letter-spacing: -.01em; margin-right: auto; }
+  .head { display: flex; align-items: center; gap: 8px; margin: 0 4px 12px; flex-wrap: wrap; }
+  .head h2 { font-size: 17px; font-weight: 800; margin: 0; letter-spacing: -.01em; margin-right: auto; white-space: nowrap; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
     padding: 5px 11px; border-radius: 999px; font-size: 13px; font-weight: 700;
@@ -209,6 +209,8 @@
   .sec i { width: 8px; height: 8px; border-radius: 50%; background: #8b8fb8; }
   .sec.mint i { background: var(--mint); } .sec.amber i { background: var(--amber); }
   .sec .pill { margin-left: auto; }
+  button.sec { appearance: none; font: inherit; font-size: 12.5px; font-weight: 800; color: var(--ink-2); background: none; border: 0; text-align: left; cursor: pointer; width: 100%; min-height: 30px; flex: none; }
+  .sec .chev { margin-left: auto; font-size: 12px; font-weight: 700; color: var(--ink-3); padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.1); }
   .none { padding: 2px 4px 4px; font-size: 13px; font-weight: 600; color: var(--ink-3); }
   .ev { cursor: pointer; }
   .ev.unread { border-color: rgba(134,242,220,.55); background: rgba(24,28,76,.42); }
@@ -251,10 +253,71 @@
     #right { max-height: 46vh; }
     .clock .time { font-size: 76px; }
   }
-  @media (max-width: 700px) {
-    .deck { display: flex; flex-direction: column; overflow-y: auto; height: auto; min-height: 100%; }
-    body { overflow: auto; }
-    #right { max-height: 420px; } #main .card { min-height: 420px; }
+  /* 휴대폰 (세로: 폭이 좁음, 가로: 높이가 낮음). 한 화면에 다 넣지 않고 페이지를 세로로 스크롤한다. */
+  @media (max-width: 700px), (max-height: 500px) {
+    html, body { height: auto; }
+    body { overflow-x: hidden; overflow-y: auto; }
+    :root { --gap: 12px; --r-card: 24px; }
+    .deck { display: flex; flex-direction: column; height: auto; min-height: 100vh; min-height: 100dvh; padding-top: max(14px, env(safe-area-inset-top)); padding-bottom: max(14px, env(safe-area-inset-bottom)); padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+    /* 왼쪽 열을 풀어서 시계 → 버튼 → 에이전트 → 알림 → 사용량 → 맥 순서로 쌓는다 */
+    #left { display: contents; }
+    .clock { order: 1; padding: 2px 6px 0; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .clock { flex-wrap: nowrap; gap: 10px; }
+    .clock .time { font-size: 40px; flex: none; } .clock .time small { font-size: 15px; margin-left: 4px; }
+    .clock .date { margin-top: 0; font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #deck { order: 2; } #main { order: 3; } #right { order: 4; max-height: none; }
+    #left > .card { order: 5; } #left > .mac { order: 6; margin-top: 0; }
+    .card { padding: 11px; }
+    .card.grow { flex: none; }
+    .list, .u-list { flex: none; overflow: visible; }
+    #events { max-height: 420px; overflow-y: auto; }
+    .row { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; padding: 8px 11px; }
+    .row .ico { width: 36px; height: 36px; border-radius: 12px; } .row .ico img, .row .ico svg { width: 22px; height: 22px; } .row .ico img.full { width: 100%; height: 100%; }
+    .row .t { font-size: 15px; } .ln { font-size: 13px; margin-top: 1px; }
+    .side { gap: 2px; } .side .pill { padding: 3px 9px; font-size: 12px; } .side .ago { font-size: 11.5px; }
+    .ev { padding: 9px 11px; } .well { border-radius: 16px; }
+    .sec:not(:first-child) { margin-top: 4px; }
+    /* 작업 중 행은 제목 + 한 줄만 (자세한 내용은 눌러서 본다) */
+    .row.live .meta, .row .ln:has(+ .ln.sum) { display: none; }
+    .live .ln.sum span { -webkit-line-clamp: 1; }
+    .ev .x { -webkit-line-clamp: 1; }
+    .tabs { margin-bottom: 8px; } .head { margin-bottom: 8px; }
+    .list { gap: 8px; }
+    /* 버튼 덱: 버튼이 찌그러지지 않게 너비를 고정하고 한 줄로 옆으로 민다 */
+    #deck { gap: 8px; padding: 8px; align-items: center; }
+    .keys { flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+    .keys::-webkit-scrollbar { display: none; }
+    .key { flex: none; width: 70px; height: 64px; border-radius: 17px; gap: 2px; }
+    .key .ki { font-size: 24px; } .key .kt { font-size: 18px; line-height: 24px; } .key .kl { font-size: 11.5px; }
+    #editBtn { flex: none; }
+    .mac .host { max-width: 55vw; }
+    /* 편집 창: 한 버튼을 세 줄로 */
+    .panel { padding: 14px; border-radius: 22px; max-height: 86vh; max-height: 86dvh; }
+    .erow .mv button { white-space: nowrap; padding: 7px 9px; }
+    .erow { grid-template-columns: 52px minmax(0, 1fr) 118px; padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,.14); }
+    .erow > :nth-child(4) { grid-column: 1 / 3; }
+    .erow > .mv { order: 1; justify-content: flex-end; }
+    .erow > :nth-child(5) { order: 2; grid-column: 1 / -1; }
+    .pfoot { flex-wrap: wrap; }
+    #standby .time { font-size: min(150px, 27vw); } #standby .sub { font-size: 17px; } #standby .st { font-size: 18px; }
+    #toast { white-space: normal; }
+  }
+  /* 휴대폰 세로: 첫 화면에 시계 · 버튼 · 에이전트 · 알림이 다 들어오게 두 카드가 남은 높이를 나눠 쓰고 각자 스크롤한다.
+     사용량과 맥 상태는 그 아래로 내려서 본다. */
+  @media (max-width: 700px) and (min-height: 501px) {
+    #main .card.grow, #right .card.grow { display: flex; flex-direction: column; }
+    #main .card.grow { max-height: calc((100vh - 196px) * .6); max-height: calc((100dvh - 196px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .6); }
+    #right .card.grow { max-height: calc((100vh - 196px) * .4); max-height: calc((100dvh - 196px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .4); }
+    #sessions, #events { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
+  }
+  /* 휴대폰 가로: 두 열로 나란히 */
+  @media (max-height: 500px) and (min-width: 560px) {
+    .deck { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: none; grid-template-areas: none; align-items: start; }
+    .clock { grid-column: 1 / -1; } #deck { grid-column: 1 / -1; grid-row: 2; }
+    #main { grid-column: 1; grid-row: 3 / span 3; } #right { grid-column: 2; grid-row: 3; }
+    #left > .card { grid-column: 2; grid-row: 4; } #left > .mac { grid-column: 2; grid-row: 5; }
+    #editBtn { align-self: center; }
+    #events { max-height: 240px; }
   }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -339,6 +402,11 @@ const STATE = { working: ['작업 중', 'mint'], waiting: ['입력 대기', 'amb
 const PAGE_BUILD = '__BUILD__'; // 서버가 내려줄 때 채운다. 서버의 값과 달라지면 화면을 새로 고친다.
 let data = null;
 let filter = 'all';
+// 접을 수 있는 구역(대기 세션, 확인한 알림). 고른 적이 없으면 휴대폰에서는 접어 두고 넓은 화면에서는 펴 둔다.
+const PHONE = window.matchMedia('(max-width: 700px), (max-height: 500px)');
+const folds = JSON.parse(localStorage.folds || '{}');
+const folded = (k) => (k in folds ? folds[k] : PHONE.matches);
+const foldHead = (k, tone, title, n) => `<button class="sec fold ${tone}" data-fold="${k}" aria-expanded="${!folded(k)}"><i></i>${title} <span class="num">${n}</span><span class="chev">${folded(k) ? '펼치기 ▸' : '접기 ▾'}</span></button>`;
 let seenEvents = null;
 let freshIds = new Set();
 let sound = localStorage.sound !== 'off';
@@ -441,7 +509,8 @@ function renderSessions() {
     if (!list.length && !always) return '';
     return `<div class="sec ${tone}"><i></i>${title} <span class="num">${list.length}</span></div>` + (list.length ? list.map(rowHtml).join('') : `<div class="none">${title}인 세션이 없습니다</div>`);
   };
-  $('sessions').innerHTML = rows.length ? group('waiting', '입력 대기', 'amber') + group('working', '작업 중', 'mint', true) + group('idle', '대기', 'dim') : `<div class="empty">${data.providers && !data.providers.length ? '이 맥에서 에이전트 기록을 찾지 못했습니다.<br>에이전트를 한 번 실행하면 나타납니다.' : '표시할 세션이 없습니다'}</div>`;
+  const idle = rows.filter((s) => s.state === 'idle');
+  $('sessions').innerHTML = rows.length ? group('waiting', '입력 대기', 'amber') + group('working', '작업 중', 'mint', true) + (idle.length ? foldHead('idle', 'dim', '대기', idle.length) + (folded('idle') ? '' : idle.map(rowHtml).join('')) : '') : `<div class="empty">${data.providers && !data.providers.length ? '이 맥에서 에이전트 기록을 찾지 못했습니다.<br>에이전트를 한 번 실행하면 나타납니다.' : '표시할 세션이 없습니다'}</div>`;
 }
 
 function renderEvents() {
@@ -458,7 +527,7 @@ function renderEvents() {
   $('events').innerHTML = evs.length
     ? `<div class="sec mint"><i></i>확인하지 않은 알림 <span class="num">${unread.length}</span>${unread.length ? '<button class="pill" id="evReadAll">모두 확인</button>' : ''}</div>` +
       (unread.length ? unread.map(evHtml).join('') : '<div class="none">새 알림이 없습니다</div>') +
-      (seen.length ? `<div class="sec dim"><i></i>확인한 알림 <span class="num">${seen.length}</span></div>` + seen.map(evHtml).join('') : '')
+      (seen.length ? foldHead('seen', 'dim', '확인한 알림', seen.length) + (folded('seen') ? '' : seen.map(evHtml).join('')) : '')
     : '<div class="empty">아직 알림이 없습니다.<br>작업이 끝나면 여기에 표시됩니다.</div>';
 }
 
@@ -630,6 +699,10 @@ document.addEventListener('click', (e) => {
   unlockAudio();
   lockScreenOn();
   if (e.target.id === 'sheet') $('sheet').hidden = true;
+  if (b && b.dataset.fold) {
+    folds[b.dataset.fold] = !folded(b.dataset.fold); localStorage.folds = JSON.stringify(folds);
+    renderSessions(); renderEvents(); return;
+  }
   const row = e.target.closest('.row[data-id]');
   if (row) return openSheet(row.dataset.id);
   const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});

@@ -11,6 +11,8 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, sqliteOk, clip, readJson, statOf } from './lib/util.mjs';
+import { qrTerminal, qrSvg } from './lib/qr.mjs';
+import { tailscaleStatus, tailscaleServeOff } from './lib/tailscale.mjs';
 
 if (!sqliteOk) {
   console.error(`Agent Deck은 Node.js 22.5 이상이 필요합니다 (지금: ${process.version}). https://nodejs.org 에서 새 버전을 설치해 주세요.`);
@@ -35,6 +37,8 @@ const DEFAULTS = {
   // true 면 이 맥에 저장된 Claude(키체인)·Antigravity 로그인으로 실제 한도를 5분마다 조회한다.
   // 토큰은 조회에만 쓰고 저장하거나 화면으로 보내지 않는다. 비공식 조회라 언제든 막힐 수 있다.
   liveLimits: false,
+  // true 면 Tailscale 이 켜져 있을 때 밖에서 접속할 주소를 자동으로 잡고, 가능하면 HTTPS 주소(tailscale serve)를 만든다.
+  tailscale: true,
 };
 
 function loadConfig() {
@@ -300,7 +304,13 @@ function readBody(req, allowForm = false) {
   });
 }
 // 다른 사이트가 이 서버로 요청을 흘려보내지 못하게, 요청을 보낸 페이지가 이 서버 자신인지 확인한다.
-const sameOrigin = (req) => { try { return !req.headers.origin || new URL(req.headers.origin).host === req.headers.host; } catch { return false; } };
+const sameOrigin = (req) => {
+  try {
+    if (!req.headers.origin) return true;
+    const host = new URL(req.headers.origin).host;
+    return host === req.headers.host || host === req.headers['x-forwarded-host'];
+  } catch { return false; }
+};
 
 // ---------- 날씨 (open-meteo, 좌표만 전송) ----------
 let weather = null;
@@ -349,7 +359,9 @@ function tick() {
 
 // ---------- HTTP ----------
 const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && LOCAL_HOSTS.test(req.headers.host || '');
+// tailscale serve 같은 프록시를 거친 요청은 이 맥에서 들어오지만 "이 맥에서 연 화면"이 아니다.
+const proxied = (req) => !!(req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers['tailscale-user-login'] || req.headers.forwarded);
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && LOCAL_HOSTS.test(req.headers.host || '') && !proxied(req);
 function authed(req, url) {
   if (isLocal(req)) return true;
   // 키는 주소(?k=), 쿠키, 또는 x-deck-key 헤더(다른 기기에서 밀어 넣을 때)로 받는다.
@@ -382,6 +394,15 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...cookie });
     return res.end(fs.readFileSync(INDEX_PATH, 'utf8').replace('__K__', config.token).replace('__BUILD__', pageBuild()));
+  }
+  // 다른 기기를 연결하는 화면 (주소와 QR). 접속 키가 들어 있으므로 이 맥에서 연 화면에만 내준다.
+  if (url.pathname === '/connect' && req.method === 'GET') {
+    if (!isLocal(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('이 화면은 맥에서만 열 수 있습니다.'); }
+    refreshNet().then(() => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(connectPage());
+    });
+    return;
   }
   if (url.pathname === '/manifest.webmanifest') {
     // 홈 화면 앱은 Safari 와 쿠키를 따로 쓰므로 시작 주소에 키를 넣어 둔다.
@@ -497,7 +518,9 @@ if (ARGS.includes('--help') || ARGS.includes('-h')) {
   node server.mjs               서버 실행
   node server.mjs --port 9000   다른 포트로 실행
   node server.mjs --install     맥에 로그인할 때 자동으로 실행되게 등록 (바로 시작됨)
-  node server.mjs --uninstall   자동 실행 해제`);
+  node server.mjs --uninstall   자동 실행 해제
+
+  다른 기기 연결(QR): 서버를 켠 뒤 맥에서 http://localhost:8787/connect`);
   process.exit(0);
 }
 if (ARGS.includes('--install') || ARGS.includes('--uninstall')) {
@@ -506,6 +529,7 @@ if (ARGS.includes('--install') || ARGS.includes('--uninstall')) {
   if (await launchctl('bootout', domain, AGENT_PLIST)) await new Promise((r) => setTimeout(r, 1500)); // 내려갈 시간을 준다
   if (ARGS.includes('--uninstall')) {
     fs.rmSync(AGENT_PLIST, { force: true });
+    if (await tailscaleServeOff(PORT)) console.log('Tailscale HTTPS 연결을 해제했습니다.');
     console.log('자동 실행을 해제했습니다.');
   } else {
     const log = path.join(DATA, 'server.log');
@@ -526,17 +550,78 @@ if (ARGS.includes('--install') || ARGS.includes('--uninstall')) {
 `);
     const ok = await launchctl('bootstrap', domain, AGENT_PLIST);
     console.log(ok ? `자동 실행을 등록했습니다. 지금부터 백그라운드에서 돌고, 로그인할 때마다 켜집니다.\n  로그: ${log}` : '등록에 실패했습니다. 이미 다른 Agent Deck이 같은 포트로 실행 중인지 확인해 주세요.');
+    await refreshNet();
     printAddresses();
   }
   process.exit(0);
 }
-function printAddresses() {
+// ---------- 접속 주소 ----------
+// 좋은 순서대로: Tailscale HTTPS → Tailscale 이름 → 같은 와이파이 IP
+var net = { list: [], ts: { state: 'missing' } }; // var: 위쪽 --install 처리에서도 쓴다
+async function refreshNet(serve = true) {
+  const ts = config.tailscale === false ? { state: 'off' } : await tailscaleStatus(PORT, { serve }).catch(() => ({ state: 'missing' }));
+  const isTs = (ip) => { const [x, y] = ip.split('.').map(Number); return x === 100 && y >= 64 && y <= 127; };
   // 169.254.x 는 연결이 안 된 인터페이스의 임시 주소라 뺀다. 100.64~127.x 는 Tailscale 주소다.
   const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map((i) => i.address);
-  const tailscale = (ip) => { const [x, y] = ip.split('.').map(Number); return x === 100 && y >= 64 && y <= 127; };
+  const q = '/?k=' + config.token, list = [];
+  if (ts.state === 'running' && ts.dns) {
+    if (ts.https) list.push({ label: 'Tailscale (HTTPS)', hint: '밖에서도 접속', url: `https://${ts.dns}${q}` });
+    else list.push({ label: 'Tailscale', hint: '밖에서도 접속', url: `http://${ts.dns}:${PORT}${q}` });
+  } else for (const ip of ips.filter(isTs)) list.push({ label: 'Tailscale', hint: '밖에서도 접속', url: `http://${ip}:${PORT}${q}` });
+  for (const ip of ips.filter((ip) => !isTs(ip))) list.push({ label: '같은 와이파이', hint: '집·사무실 안에서', url: `http://${ip}:${PORT}${q}` });
+  net = { list, ts };
+  return net;
+}
+function tsAdvice(ts) { return ({
+  missing: '밖에서도 보려면 이 맥과 휴대폰에 Tailscale(https://tailscale.com/download)을 설치하고 같은 계정으로 로그인하세요. 그러면 주소가 자동으로 잡힙니다.',
+  stopped: 'Tailscale 이 설치되어 있지만 꺼져 있거나 로그인되어 있지 않습니다. Tailscale 앱에서 로그인하면 밖에서 접속할 주소가 자동으로 잡힙니다.',
+  running: ts.note || '',
+}[ts.state] || ''); }
+function printAddresses() {
   console.log(`  이 맥:    http://localhost:${PORT}/`);
-  for (const ip of ips) console.log(`  아이패드: http://${ip}:${PORT}/?k=${config.token}${tailscale(ip) ? '   (Tailscale, 밖에서도 접속)' : '   (같은 와이파이)'}`);
-  if (!ips.length) console.log('  (네트워크에 연결되어 있지 않아 아이패드용 주소가 없습니다)');
+  for (const a of net.list) console.log(`  ${a.label}: ${a.url}   (${a.hint})`);
+  if (!net.list.length) console.log('  (네트워크에 연결되어 있지 않아 다른 기기용 주소가 없습니다)');
+  const advice = tsAdvice(net.ts);
+  if (advice) console.log('  ' + advice);
+  // 터미널에서 직접 켰을 때만 QR 을 그린다 (로그 파일에는 그리지 않는다).
+  if (net.list.length && process.stdout.isTTY) {
+    console.log(`\n  휴대폰·아이패드 카메라로 찍으면 바로 열립니다 (${net.list[0].label}):\n`);
+    console.log(qrTerminal(net.list[0].url));
+  }
+  console.log(`  다른 기기 연결 화면: http://localhost:${PORT}/connect`);
+}
+const html = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function connectPage() {
+  const cards = net.list.map((a, i) => `<section${i === 0 ? ' class="best"' : ''}>
+    <h2>${html(a.label)} <small>${html(a.hint)}</small></h2>
+    <div class="qr">${qrSvg(a.url, 240)}</div>
+    <code>${html(a.url.replace(config.token, '••••••'))}</code>
+    <button data-url="${html(a.url)}">주소 복사</button>
+  </section>`).join('');
+  const advice = tsAdvice(net.ts);
+  return `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Deck — 기기 연결</title>
+<style>
+  body{margin:0;font:16px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;background:#12173a;color:#eef1ff;display:flex;flex-direction:column;align-items:center;padding:40px 20px}
+  h1{font-size:26px;margin:0 0 6px} p{margin:0 0 8px;color:#b9c0ee;max-width:640px;text-align:center}
+  .grid{display:flex;flex-wrap:wrap;gap:20px;justify-content:center;margin:28px 0}
+  section{background:#1d2456;border:1px solid #2f3a7d;border-radius:18px;padding:20px;display:flex;flex-direction:column;align-items:center;gap:12px;width:280px}
+  section.best{border-color:#7fe3c4}
+  h2{font-size:17px;margin:0} small{font-weight:400;color:#9aa3dd;margin-left:6px}
+  .qr{background:#fff;border-radius:12px;padding:6px;line-height:0}
+  code{font-size:12px;color:#c9d0ff;word-break:break-all;text-align:center}
+  button{font:inherit;font-size:14px;background:#2f3a7d;color:#fff;border:0;border-radius:10px;padding:8px 14px;cursor:pointer}
+  .note{background:#2a2350;border-radius:12px;padding:12px 16px;color:#ffd9a8}
+  a{color:#9fd0ff}
+</style>
+<h1>휴대폰·아이패드 연결</h1>
+<p>기기의 카메라로 QR 을 찍으면 대시보드가 열립니다. 열린 뒤 Safari 의 공유 → "홈 화면에 추가"를 하면 앱처럼 쓸 수 있습니다.</p>
+<div class="grid">${cards || '<p>네트워크에 연결되어 있지 않아 다른 기기용 주소가 없습니다.</p>'}</div>
+${advice ? `<p class="note">${html(advice)}</p>` : ''}
+<p style="margin-top:24px"><a href="/">이 맥에서 대시보드 열기</a></p>
+<script>
+  for (const b of document.querySelectorAll('button')) b.onclick = async () => { await navigator.clipboard.writeText(b.dataset.url); b.textContent = '복사했습니다'; setTimeout(() => (b.textContent = '주소 복사'), 1500); };
+</script></html>`;
 }
 
 // 어댑터의 준비 작업과 주기 작업 (토큰 집계, 한도 조회 등). 같은 오류는 한 번만 적는다.
@@ -566,10 +651,12 @@ server.on('error', (e) => {
   console.error(e.code === 'EADDRINUSE' ? `${PORT}번 포트를 이미 쓰고 있습니다. Agent Deck이 이미 켜져 있거나, --port 로 다른 포트를 지정해 주세요.` : e.message);
   process.exit(1);
 });
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, '0.0.0.0', async () => {
   const found = providerList().map((p) => p.name);
+  await refreshNet();
+  setInterval(() => refreshNet().catch(() => {}), 5 * 60_000);
   console.log('Agent Deck 실행 중');
   printAddresses();
   console.log(found.length ? `  찾은 에이전트: ${found.join(', ')}` : '  이 맥에서 에이전트 기록을 찾지 못했습니다. 에이전트를 한 번 실행하면 나타납니다.');
-  console.log('  아이패드 Safari에서 위 주소를 열고, 공유 → "홈 화면에 추가"를 하세요. 끄려면 Ctrl+C');
+  console.log('  아이패드·휴대폰 Safari에서 위 주소를 열고, 공유 → "홈 화면에 추가"를 하세요. 끄려면 Ctrl+C');
 });

@@ -23,9 +23,42 @@ Claude가 답을 기다리는 동안 Codex는 테스트를 돌리고, OpenBot은
 
 *화면과 무음 영상은 실제 Agent Deck UI를 아이패드 가로 크기의 브라우저에서 촬영했습니다. 전시관 프로젝트, 작업 내용, 사용량과 맥 상태는 모두 촬영용 예시입니다.*
 
-## 빠른 시작
+## 설치
 
-macOS와 [Node.js](https://nodejs.org) 22.5 이상이 필요합니다. 설치할 패키지는 없습니다.
+macOS에서 동작합니다. 방법은 두 가지이고 결과는 같습니다: `~/.agent-deck`에 설치되고, 맥에 로그인할 때마다 자동으로 켜지며, 설치가 끝나면 **QR 코드가 있는 연결 화면**이 열립니다.
+
+**1. 한 줄 설치** — 터미널에 붙여 넣습니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ockkk/agent-deck/main/install.sh | bash
+```
+
+[Node.js](https://nodejs.org) 22.5 이상이 필요합니다. 없으면 Homebrew가 있을 때는 자동으로 설치하고, 없을 때는 설치 방법을 안내합니다.
+
+**2. 설치 파일(pkg)** — [Releases](https://github.com/ockkk/agent-deck/releases)에서 `AgentDeck-*.pkg`를 받아 더블클릭합니다.
+
+- 서명하지 않은 파일이라 처음 열 때 "확인되지 않은 개발자" 경고가 뜹니다. **시스템 설정 → 개인정보 보호 및 보안**에서 아래쪽의 "그래도 열기"를 누르면 됩니다.
+- Node.js는 들어 있지 않습니다. 없으면 설치가 멈추고 내려받는 페이지가 열립니다. Node.js를 설치한 뒤 pkg를 다시 실행하세요.
+
+### 휴대폰·아이패드 연결
+
+1. 설치 후 열리는 연결 화면(`http://localhost:8787/connect`)의 QR을 기기 카메라로 찍습니다.
+2. Safari에서 공유 → "홈 화면에 추가"를 누르면 전용 아이콘의 전체 화면 앱으로 열립니다.
+3. 화면을 한 번 터치하면 알림음이 켜집니다.
+
+연결 화면은 접속 키가 들어 있어서 맥에서만 열립니다. 언제든 다시 열어 다른 기기를 추가할 수 있습니다.
+
+### 집 밖에서 보기 (Tailscale)
+
+맥과 휴대폰에 [Tailscale](https://tailscale.com/download)을 설치하고 같은 계정으로 로그인해 두면, 나머지는 자동입니다.
+
+- 서버가 Tailscale을 감지해 `맥이름.tailnet이름.ts.net` 주소를 연결 화면 맨 앞에 보여 줍니다.
+- tailnet에 HTTPS 인증서 기능이 켜져 있으면 `tailscale serve`를 자동으로 걸어 `https://` 주소를 만듭니다. 꺼져 있으면 `http://…:8787` 주소를 쓰고, 켜는 방법을 안내합니다.
+- 이미 `tailscale serve`를 다른 용도로 쓰고 있으면 건드리지 않습니다. 이 동작을 끄려면 설정에서 `"tailscale": false`로 둡니다.
+
+Tailscale 계정 로그인과 휴대폰 앱 설치는 직접 해야 합니다. Tailscale이 없어도 같은 와이파이 안에서는 그대로 쓸 수 있습니다.
+
+### 설치하지 않고 실행
 
 ```bash
 git clone https://github.com/ockkk/agent-deck.git
@@ -33,23 +66,7 @@ cd agent-deck
 node server.mjs
 ```
 
-1. 터미널에 나오는 `아이패드:` 주소를 아이패드 Safari에서 엽니다. 맥과 같은 와이파이여야 합니다.
-2. 공유 → "홈 화면에 추가"를 누르면 전용 아이콘의 전체 화면 앱으로 열립니다.
-3. 화면을 한 번 터치하면 알림음이 켜집니다.
-
-설치 없이 한 번만 써 보려면 `npx github:ockkk/agent-deck` 으로도 실행됩니다.
-
-### 맥을 켤 때 자동으로 실행
-
-```bash
-node server.mjs --install
-```
-
-로그인할 때마다 백그라운드에서 켜집니다. 해제는 `node server.mjs --uninstall` 입니다. 폴더를 옮기면 다시 등록해 주세요.
-
-### 집 밖에서 보기
-
-맥과 아이패드에 [Tailscale](https://tailscale.com)을 설치하면, 터미널에 함께 나오는 `100.x` 주소로 어디서나 접속할 수 있습니다.
+터미널에 접속 주소와 QR이 나옵니다. `npx github:ockkk/agent-deck` 으로도 실행됩니다. 이 방식에서 자동 실행을 등록하려면 `node server.mjs --install`, 해제는 `--uninstall` 입니다.
 
 ## 기능
 
@@ -138,6 +155,7 @@ export default {
 | `idleHours` | 이 시간 안에 움직인 대기 세션까지 목록에 표시 (기본 12) |
 | `weather` | 날씨 지역 이름과 좌표. `lat`을 `null`로 두면 끔 |
 | `liveLimits` | `true`면 이 맥에 저장된 Claude · Antigravity 로그인으로 실제 한도를 5분마다 조회. 기본은 꺼짐 |
+| `tailscale` | `true`(기본)면 Tailscale을 감지해 밖에서 접속할 주소를 잡고, 가능하면 `tailscale serve`로 HTTPS 주소를 만듦. `false`면 끔 |
 | `budgets` | `liveLimits`가 꺼져 있을 때 Claude · agy 사용량 막대의 기준값. 0이면 최근 7일 최고치 기준 |
 
 버튼은 화면의 "편집"으로 바꿉니다. 아이패드에서도 편집할 수 있지만, 셸 명령과 단축어 버튼은 맥에서 `http://localhost:8787/`을 열어야 만들고 바꿀 수 있습니다.
@@ -150,6 +168,7 @@ export default {
 ## 보안
 
 - 아이패드 주소에 들어 있는 `k=` 값이 접속 키입니다. 이 주소를 아는 사람은 같은 네트워크에서 대시보드를 보고 버튼을 누를 수 있으니 공유하지 마세요.
+- 연결 화면(`/connect`)은 접속 키를 담고 있어 맥에서 직접 연 경우에만 열립니다. Tailscale 주소로 들어온 요청은 다른 기기와 똑같이 접속 키를 확인합니다.
 - 맥에서 명령을 실행하는 버튼(셸, 단축어)은 맥 본인 화면에서만 만들고 바꿀 수 있습니다.
 - 세션 파일은 읽기 전용으로만 엽니다. 데이터는 맥 밖으로 나가지 않습니다(날씨 조회와, 켰을 때의 실제 한도 조회 제외).
 - `config.json`, `deck.json`, `data/`에는 접속 키와 개인 기록이 들어 있어 git에 올라가지 않게 해 두었습니다.
@@ -159,18 +178,26 @@ export default {
 | 증상 | 확인할 것 |
 |---|---|
 | 아이패드에서 열리지 않음 | 맥과 같은 와이파이인지, 맥이 잠자기 상태가 아닌지, 맥 방화벽이 Node 연결을 막지 않는지 |
-| "?k= 값이 필요합니다" | 터미널에 나온 주소를 `?k=…`까지 통째로 열었는지 |
+| "?k= 값이 필요합니다" | 주소를 `?k=…`까지 통째로 열었는지. 맥에서 `http://localhost:8787/connect`를 열어 QR을 다시 찍으면 됩니다 |
+| pkg가 열리지 않음 | 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기" |
+| pkg 설치가 실패함 | Node.js 22.5 이상이 설치되어 있는지. 자세한 내용은 `/tmp/agent-deck-install.log` |
 | 소리가 나지 않음 | 화면을 한 번 터치했는지, 화면 아래 "소리" 버튼이 켜져 있는지 |
 | 에이전트가 보이지 않음 | 그 에이전트를 이 맥에서 한 번 실행한 뒤 다시 확인 |
 | 화면이 예전 모습 그대로 | 서버를 새 버전으로 다시 켜면 화면이 스스로 새로 고칩니다 |
 
 ## 업데이트 · 삭제
 
+업데이트는 설치 명령을 다시 실행하거나 새 pkg를 설치하면 됩니다. 설정(`config.json`), 버튼(`deck.json`), 기록(`data/`)은 그대로 남습니다.
+
+지울 때는 아래 명령을 실행합니다. 자동 실행과 Tailscale HTTPS 연결을 해제하고 `~/.agent-deck`을 삭제합니다.
+
 ```bash
-git pull
+curl -fsSL https://raw.githubusercontent.com/ockkk/agent-deck/main/install.sh | bash -s -- --uninstall
 ```
 
-받은 뒤 서버를 다시 켭니다. 지울 때는 `node server.mjs --uninstall` 후 폴더를 삭제하면 됩니다.
+`git clone`으로 받았다면 `git pull` 후 서버를 다시 켜고, 지울 때는 `node server.mjs --uninstall` 후 폴더를 삭제합니다.
+
+pkg를 직접 만들려면 `tools/build-pkg.sh`를 실행합니다 (`dist/`에 생깁니다).
 
 ## 동작 방식
 
