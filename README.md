@@ -5,6 +5,24 @@ Claude, Codex, OpenBot, Antigravity(agy) 세션을 모아 보여주고, 스트�
 
 *An open-source iPad dashboard for the AI coding agents running on your Mac — session status, completion alerts, usage limits and a Stream Deck–style button row. Zero dependencies; the UI is in Korean.*
 
+## 아이패드를 에이전트 작업판으로
+
+Claude가 답을 기다리는 동안 Codex는 테스트를 돌리고, OpenBot은 관람 안내 정리를 끝냈습니다. 어느 창부터 열어야 할까요? Agent Deck을 켜 두면 아이패드 한 화면에서 세 작업의 상태를 볼 수 있습니다.
+
+![아이패드 가로 화면의 Agent Deck. 사용량, 에이전트 세션, 알림, 버튼 덱이 보입니다.](docs/media/dashboard.png)
+
+**내 차례인 작업을 먼저 확인하세요.** 입력을 기다리는 세션이 맨 위에 모입니다. 작업이 끝나면 오른쪽에 완료 알림이 생깁니다. 알림을 누르면 해당 세션의 요청과 마지막 응답이 열리고 알림은 확인한 목록으로 이동합니다.
+
+[26초 데모 영상 보기 · 한글 자막, 무음](docs/media/agent-deck.webm?raw=true)
+
+| 완료 알림 | 세션 상세 |
+| --- | --- |
+| ![작품 검색 테스트가 끝나자 오른쪽에 나타난 Codex 완료 알림](docs/media/notification.png) | ![알림을 눌러 확인한 검색 테스트 요청과 마지막 응답](docs/media/session.png) |
+
+**책상 위에서 계속 쓰는 도구입니다.** 왼쪽에서 에이전트별 사용량을 보고, 아래 버튼 덱에서 집중 타이머를 시작할 수 있습니다. 자주 여는 앱이나 단축어도 버튼으로 등록할 수 있습니다.
+
+*화면과 무음 영상은 실제 Agent Deck UI를 아이패드 가로 크기의 브라우저에서 촬영했습니다. 전시관 프로젝트, 작업 내용, 사용량과 맥 상태는 모두 촬영용 예시입니다.*
+
 ## 빠른 시작
 
 macOS와 [Node.js](https://nodejs.org) 22.5 이상이 필요합니다. 설치할 패키지는 없습니다.
