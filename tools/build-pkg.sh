@@ -15,7 +15,8 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/scripts" dist
 
 # 저장소에 올라가는 파일만 묶는다 (config.json · deck.json · data/ · dist/ 는 .gitignore 로 빠진다).
-git ls-files -co --exclude-standard | COPYFILE_DISABLE=1 tar -czf "$WORK/scripts/app.tar.gz" -s ',^,agent-deck/,' -T -
+# README 용 이미지·영상(docs/)은 실행에 필요 없어 뺀다.
+git ls-files -co --exclude-standard | grep -v "^docs/" | COPYFILE_DISABLE=1 tar -czf "$WORK/scripts/app.tar.gz" -s ',^,agent-deck/,' -T -
 cp install.sh "$WORK/scripts/install.sh"
 
 cat > "$WORK/scripts/postinstall" <<'EOF'
