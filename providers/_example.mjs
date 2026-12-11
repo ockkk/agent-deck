@@ -12,6 +12,7 @@ export default {
   logo: 'mytool.svg',    // public/logos/ 안의 파일 이름. 없으면 icon(이모지)이나 이름 첫 글자로 그린다
   // icon: '🛠️',
   order: 50,             // 탭·카드 순서 (작을수록 앞)
+  // open: 'MyTool',     // 선택: 세션 상세의 "맥에서 열기"가 앞으로 가져올 앱 이름
 
   // 이 맥에 이 도구가 있는지. false 면 화면에 나타나지 않는다.
   detect: () => !!statOf(DIR),
@@ -29,6 +30,9 @@ export default {
       summary: clip(r.lastAnswer),            // 선택: 마지막 응답
       model: r.model || '',                   // 선택
       app: 'MyTool',                          // 선택: 세션 카드 아래에 보일 앱 이름
+      // activeAt: r.lastOutputAt,            // 선택: 마지막 출력 시각 (ms). 주면 작업 중에 오래 조용할 때 "멈춘 듯"으로 알린다
+      // pid: r.pid,                          // 선택: 프로세스 번호. 주면 "맥에서 열기"가 그 프로세스의 터미널·앱을 찾는다
+      // link: `mytool://session/${r.id}`,    // 선택: 이 세션을 바로 여는 주소. 주면 "맥에서 열기"가 이 주소를 연다
     }));
   },
 

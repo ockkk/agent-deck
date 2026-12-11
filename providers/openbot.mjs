@@ -35,7 +35,7 @@ function collectOpenBot() {
       out.push({
         id: t.threadId, app: 'OpenBot',
         title: clip(t.title, 80) || b.name || '봇', project: b.name || '', state: live ? ev.state : 'idle',
-        updatedAt: Math.max(Number(t.updatedAt) || 0, ev.mtime || 0),
+        updatedAt: Math.max(Number(t.updatedAt) || 0, ev.mtime || 0), ...(live && ev.mtime ? { activeAt: ev.mtime } : {}),
         request: '', summary: ev.failed ? '마지막 실행이 오류로 끝났습니다.' : '',
         model: t.modelSelection?.model || b.modelSelection?.model || '',
       });
@@ -45,7 +45,7 @@ function collectOpenBot() {
 }
 
 export default {
-  id: 'openbot', name: 'OpenBot', logo: 'openbot.png', logoFull: true, order: 3,
+  id: 'openbot', name: 'OpenBot', logo: 'openbot.png', logoFull: true, order: 3, open: 'OpenBot',
   detect: () => !!(statOf(OPENBOT_DB) || statOf(OPENBOT)),
   collect: collectOpenBot,
 };

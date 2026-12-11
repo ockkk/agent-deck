@@ -35,9 +35,9 @@ function collectCodex() {
     if (t.limits && (!newest || t.limits.at > newest.at)) newest = t.limits;
     const live = t.running && Date.now() - t.mtime < 30 * 60_000;
     out.push({
-      id: r.id, app: 'Codex',
+      id: r.id, app: 'Codex', link: `codex://threads/${encodeURIComponent(r.id)}`,
       title: clip(r.title, 80) || '제목 없음', project: projectName(r.cwd), state: live ? 'working' : 'idle',
-      updatedAt: Math.max(Number(r.ts) || 0, live ? t.mtime : 0),
+      updatedAt: Math.max(Number(r.ts) || 0, live ? t.mtime : 0), ...(live ? { activeAt: t.mtime } : {}),
       request: /^\s*[<#]/.test(r.req || '') ? '' : clip(r.req), summary: t.summary, model: r.model || '', tokens: Number(r.tokens_used) || 0,
     });
   }
@@ -63,7 +63,7 @@ function usage() {
 }
 
 export default {
-  id: 'codex', name: 'Codex', logo: 'codex.svg', order: 2,
+  id: 'codex', name: 'Codex', logo: 'codex.svg', order: 2, open: ['Codex', 'ChatGPT'],
   detect: () => !!statOf(CODEX),
   collect: collectCodex,
   usage,

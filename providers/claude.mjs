@@ -14,7 +14,7 @@ function claudeText(content) {
 }
 function claudeTranscript(cwd, sessionId) {
   const file = path.join(CLAUDE, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), sessionId + '.jsonl');
-  const { lines } = tailJsonLines(file, 1_500_000);
+  const { lines, mtime } = tailJsonLines(file, 1_500_000);
   let request = '', summary = '', model = '';
   for (let i = lines.length - 1; i >= 0 && !(request && summary); i--) {
     const l = lines[i];
@@ -27,7 +27,13 @@ function claudeTranscript(cwd, sessionId) {
       if (t && !t.startsWith('<')) request = clip(t);
     }
   }
-  return { request, summary, model };
+  return { request, summary, model, mtime, dir: file.slice(0, -6) };
+}
+// 하위 에이전트가 일하는 동안에는 본 대화 기록이 조용하므로, 그쪽 기록의 마지막 수정 시각도 본다.
+function subagentMtime(dir) {
+  let newest = 0;
+  try { for (const f of fs.readdirSync(path.join(dir, 'subagents'))) if (f.endsWith('.jsonl')) newest = Math.max(newest, statOf(path.join(dir, 'subagents', f))?.mtimeMs || 0); } catch {}
+  return newest;
 }
 function collectClaude() {
   const dir = path.join(CLAUDE, 'sessions');
@@ -44,6 +50,11 @@ function collectClaude() {
       id: s.sessionId, app: 'Claude Code',
       title: s.name || projectName(s.cwd), project: projectName(s.cwd), state,
       updatedAt: s.statusUpdatedAt || s.updatedAt || s.startedAt,
+      // 마지막으로 출력이 있었던 시각 (멈춘 세션을 가려내는 데 쓴다)
+      ...(state === 'working' ? { activeAt: Math.max(t.mtime || 0, subagentMtime(t.dir), s.statusUpdatedAt || 0) } : {}),
+      pid: s.pid, // "맥에서 열기"용. 화면으로는 보내지 않는다
+      // 데스크톱 앱의 세션은 앱이 그 세션을 바로 여는 주소가 있다. 터미널에서 돌린 세션은 터미널 앱만 앞으로 온다.
+      ...(s.entrypoint === 'claude-desktop' && /^local_[A-Za-z0-9-]{1,64}$/.test(s.hostSessionId || '') ? { link: `claude://claude.ai/epitaxy/${s.hostSessionId}` } : {}),
       request: t.request, summary: t.summary, model: t.model,
     });
   }

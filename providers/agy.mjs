@@ -19,7 +19,7 @@ function collectAgy() {
       const state = /WAIT|BLOCK|PENDING/.test(st) ? 'waiting' : st && !/IDLE|DONE|CANCEL|ERROR|UNSPECIFIED/.test(st) && !r.killed ? 'working' : 'idle';
       out.push({
         id: r.id, app: 'Antigravity',
-        title: clip(r.title, 80) || '제목 없음', project: projectName(ws), state, updatedAt: agyTime(r.ts),
+        title: clip(r.title, 80) || '제목 없음', project: projectName(ws), state, updatedAt: agyTime(r.ts), ...(state === 'working' ? { activeAt: agyTime(r.ts) } : {}),
         request: '', summary: /^\s*[{[]/.test(r.preview || '') || r.preview === r.title ? '' : clip(r.preview), model: '', steps: r.step_count,
       });
     }
@@ -114,7 +114,7 @@ function usage(ctx) {
 }
 
 export default {
-  id: 'agy', name: 'agy', logo: 'agy.svg', order: 4,
+  id: 'agy', name: 'agy', logo: 'agy.svg', order: 4, open: 'Antigravity',
   detect: () => AGY_DIRS.some((d) => statOf(d)),
   collect: collectAgy,
   usage,

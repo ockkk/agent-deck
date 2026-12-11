@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOME, sqliteOk, clip, readJson, statOf } from './lib/util.mjs';
 import { qrTerminal, qrSvg } from './lib/qr.mjs';
 import { tailscaleStatus, tailscaleServeOff } from './lib/tailscale.mjs';
+import { sendNotify, notifyTargets, NOTIFY_KINDS } from './lib/notify.mjs';
 
 if (!sqliteOk) {
   console.error(`Agent Deck은 Node.js 22.5 이상이 필요합니다 (지금: ${process.version}). https://nodejs.org 에서 새 버전을 설치해 주세요.`);
@@ -39,12 +40,19 @@ const DEFAULTS = {
   liveLimits: false,
   // true 면 Tailscale 이 켜져 있을 때 밖에서 접속할 주소를 자동으로 잡고, 가능하면 HTTPS 주소(tailscale serve)를 만든다.
   tailscale: true,
+  // 화면을 열어 두지 않아도 휴대폰으로 알림을 보낸다. ntfy · telegram · webhook 중 채운 곳으로 간다 (lib/notify.mjs).
+  // events: 보낼 알림 종류. details 를 false 로 두면 세션 제목·내용 없이 "완료 · Claude" 만 보낸다.
+  notify: { ntfy: '', ntfyToken: '', telegram: { token: '', chat: '' }, webhook: '', events: NOTIFY_KINDS, details: true },
+  waitingRemindMinutes: 10, // 입력 대기가 이만큼 이어지면 다시 알린다 (세 번까지). 0이면 끔
+  stallMinutes: 15, // 작업 중인데 이 시간 동안 출력이 없으면 "멈춘 듯"으로 알린다. 0이면 끔
+  usageWarn: [80, 95], // 실제 한도가 이 퍼센트를 넘을 때마다 알린다. [] 이면 끔
 };
 
 function loadConfig() {
   let user = {};
   try { user = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch {}
-  const cfg = { ...DEFAULTS, ...user, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) } };
+  const cfg = { ...DEFAULTS, ...user, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) },
+    notify: { ...DEFAULTS.notify, ...(user.notify || {}), telegram: { ...DEFAULTS.notify.telegram, ...(user.notify?.telegram || {}) } } };
   if (!cfg.token) {
     cfg.token = crypto.randomBytes(12).toString('hex');
     fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
@@ -81,19 +89,48 @@ const adapters = await loadAdapters();
 // 이 맥에 흔적이 있는 에이전트만 쓴다.
 const activeAdapters = () => adapters.filter((a) => safe(() => (a.detect ? a.detect(ctx) : true), false));
 const STATES = ['working', 'waiting', 'idle'];
+// "맥에서 열기"에 쓰는 값 (세션 id → 그 세션을 여는 주소 · 프로세스 번호 · 앱 이름). 화면으로는 열 수 있는지만 보낸다.
+const openHints = new Map();
+const appCache = new Map();
+const appExists = (name) => { if (!appCache.has(name)) appCache.set(name, hasApp(name)); return appCache.get(name); };
 function collectAdapters() {
   const out = [];
+  openHints.clear();
   for (const a of activeAdapters()) {
-    for (const s of safe(() => a.collect(ctx), []) || []) {
-      if (!s || s.id == null) continue;
+    for (const raw of safe(() => a.collect(ctx), []) || []) {
+      if (!raw || raw.id == null) continue;
+      const { pid, link, ...s } = raw;
+      const id = a.id + ':' + s.id;
+      const app = [].concat(a.open || []).find(appExists) || ''; // open 은 앱 이름 하나 또는 후보 목록
+      const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(link || '') ? link : '';
+      const canOpen = !!(pid || app || url);
+      if (canOpen) openHints.set(id, { pid: Number(pid) || 0, app, url });
       out.push({
         request: '', summary: '', model: '', project: '', app: a.name || a.id, ...s,
-        id: a.id + ':' + s.id, provider: a.id, title: s.title || s.project || a.name || a.id,
-        state: STATES.includes(s.state) ? s.state : 'idle', updatedAt: Number(s.updatedAt) || 0,
+        id, provider: a.id, title: s.title || s.project || a.name || a.id,
+        state: STATES.includes(s.state) ? s.state : 'idle', updatedAt: Number(s.updatedAt) || 0, ...(canOpen ? { canOpen } : {}),
       });
     }
   }
   return out;
+}
+// 세션을 맥에서 연다. 앱이 그 세션을 여는 주소를 알려 주면 그 세션이 바로 뜨고,
+// 아니면 세션이 돌고 있는 앱(터미널 · 데스크톱 앱)을 앞으로 가져온다 (프로세스의 부모를 따라 올라가 .app 을 찾는다).
+async function openSession(id) {
+  const h = openHints.get(id);
+  if (!h) return { ok: false, message: '이 세션은 맥에서 열 수 없습니다' };
+  if (h.url) { const r = await run('open', [h.url]); if (r.ok) return r; } // 주소를 받는 앱이 없으면 아래 방법으로
+  let target = '';
+  for (let pid = h.pid, i = 0; pid > 1 && i < 15 && !target; i++) {
+    const out = await new Promise((resolve) => execFile('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], (e, o) => resolve(e ? '' : o)));
+    const m = /^\s*(\d+)\s+(.*)$/.exec(out.trim());
+    if (!m) break;
+    target = /^(\/.*?\.app)\//.exec(m[2])?.[1] || '';
+    pid = Number(m[1]);
+  }
+  if (target) return run('open', [target]);
+  if (h.app) return run('open', ['-a', h.app]);
+  return { ok: false, message: '이 세션이 어느 앱에서 도는지 찾지 못했습니다' };
 }
 
 // ---------- 밀어 넣기 (POST /api/sessions, /api/usage) ----------
@@ -217,9 +254,12 @@ function sampleBattery() {
 }
 
 // ---------- 알림 ----------
+// 종류: done 완료 · waiting 입력 대기 · remind 입력 대기가 길어짐 · stalled 출력이 끊김 · usage 한도 경고
 const EVENTS_PATH = path.join(DATA, 'events.json');
 let events = readJson(EVENTS_PATH, []);
 let prevStates = null;
+const KIND_LABEL = { done: '완료', waiting: '입력 대기', remind: '아직 입력 대기', stalled: '멈춘 듯', usage: '한도 경고' };
+const providerName = (id) => pushed.sources[id]?.name || adapters.find((a) => a.id === id)?.name || id;
 function addEvent(kind, s, at = Date.now(), announce = true) {
   // read: 화면에서 확인했는지. 처음 켤 때 채워 넣는 지난 기록은 확인한 것으로 둔다.
   const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, sid: s.id, title: s.title, project: s.project, text: s.summary || '', read: !announce };
@@ -227,26 +267,87 @@ function addEvent(kind, s, at = Date.now(), announce = true) {
   events = events.slice(0, 60);
   if (announce) {
     fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
+    if (kind === 'done') addHistory(s, at);
+    pushOut(ev);
   }
+}
+// 이미 처리한 알림은 스스로 확인한 것으로 바꾼다 (다시 일을 시킨 세션의 완료 알림, 답을 준 세션의 입력 대기 알림 등).
+function markRead(match) {
+  let n = 0;
+  for (const e of events) if (e.read === false && match(e)) { e.read = true; n++; }
+  if (n) fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
+  return n;
+}
+// 휴대폰으로 보내기 (config.notify). 실패는 서버 기록에만 남긴다.
+function pushOut(ev) {
+  const n = config.notify || {};
+  if (!notifyTargets(n).length || !(Array.isArray(n.events) ? n.events : NOTIFY_KINDS).includes(ev.kind)) return;
+  const head = `${KIND_LABEL[ev.kind] || ev.kind} · ${providerName(ev.provider)}`;
+  const msg = n.details === false ? { kind: ev.kind, title: head, body: '' }
+    : { kind: ev.kind, title: head + (ev.project ? ' · ' + ev.project : ''), body: clip([ev.title, ev.text].filter(Boolean).join('\n'), 300) };
+  sendNotify(n, msg).then((rs) => rs.filter((r) => !r.ok).forEach((r) => console.error(`[notify] ${r.target} 로 보내지 못했습니다: ${r.message}`)));
 }
 function diffEvents(sessions) {
   if (!prevStates) {
     prevStates = new Map();
-    if (!events.length) {
-      // 처음 켰을 때는 최근 6시간 안에 끝난 작업으로 목록을 채운다.
-      sessions.filter((s) => s.state === 'idle' && Date.now() - s.updatedAt < 6 * 3600_000)
-        .sort((a, b) => a.updatedAt - b.updatedAt).slice(-12)
-        .forEach((s) => addEvent('done', s, s.updatedAt, false));
-    }
+    const recent = sessions.filter((s) => s.state === 'idle' && Date.now() - s.updatedAt < 6 * 3600_000)
+      .sort((a, b) => a.updatedAt - b.updatedAt).slice(-12);
+    // 처음 켰을 때는 최근 6시간 안에 끝난 작업으로 목록을 채운다.
+    if (!history.length) recent.forEach((s) => addHistory(s, s.updatedAt));
+    if (!events.length) recent.forEach((s) => addEvent('done', s, s.updatedAt, false));
   } else {
     for (const s of sessions) {
       const was = prevStates.get(s.id);
       if (was === s.state) continue;
+      // 다시 작업을 시작했으면 그 세션의 알림을 모두 본 것이고, 그 밖의 변화는 입력 대기 · 멈춤 알림만 지난 일이 된다.
+      markRead((e) => e.sid === s.id && (s.state === 'working' || e.kind !== 'done'));
       if (s.state === 'waiting') addEvent('waiting', s);
       else if (s.state === 'idle' && (was === 'working' || was === 'waiting')) addEvent('done', s);
     }
   }
   prevStates = new Map(sessions.map((s) => [s.id, s.state]));
+}
+
+// ---------- 끝난 작업 기록 (최근 7일) ----------
+const HISTORY_PATH = path.join(DATA, 'history.json');
+var history = readJson(HISTORY_PATH, []) || [];
+var runSince = new Map(); // 세션이 언제부터 돌고 있는지 (작업 중 + 입력 대기)
+function addHistory(s, at) {
+  const from = runSince.get(s.id);
+  history.unshift({ at, provider: s.provider, title: s.title, project: s.project || '', text: clip(s.summary, 200), ms: from && at > from ? at - from : 0 });
+  history = history.filter((h) => Date.now() - h.at < 7 * 24 * 3600_000).sort((a, b) => b.at - a.at).slice(0, 500);
+  fs.writeFile(HISTORY_PATH, JSON.stringify(history), () => {});
+}
+
+// ---------- 한도 경고 ----------
+// 초기화 시각이 있는 막대(실제 한도)만 본다. 넘은 단계는 data/usage-warn.json 에 적어 두어 같은 단계로 다시 알리지 않는다.
+const WARN_PATH = path.join(DATA, 'usage-warn.json');
+const warned = readJson(WARN_PATH, {}) || {};
+const untilText = (t) => {
+  const m = Math.round((t - Date.now()) / 60000);
+  if (m <= 0) return '곧 초기화됩니다.';
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
+  return (d ? `${d}일 ${h}시간` : h ? `${h}시간 ${m % 60}분` : `${m}분`) + ' 후 초기화됩니다.';
+};
+function checkUsage(usage) {
+  const levels = [...new Set((Array.isArray(config.usageWarn) ? config.usageWarn : []).map(Number).filter((n) => n > 0 && n <= 100))].sort((a, b) => a - b);
+  let dirty = false;
+  for (const u of usage) {
+    for (const b of u.bars) {
+      if (!b.resetAt) continue;
+      const key = [u.id, b.tag || '', b.label].join('|');
+      const prev = warned[key] || 0;
+      const level = levels.filter((l) => b.pct >= l).pop() || 0;
+      if (level > prev) {
+        addEvent('usage', { provider: u.id, id: 'usage:' + key, title: `${u.name} ${[b.tag, b.label].filter(Boolean).join(' ')} 한도 ${Math.round(b.pct)}%`, project: '', summary: untilText(b.resetAt) });
+        warned[key] = level; dirty = true;
+      } else if (level < prev && b.pct < prev - 5) { // 한도가 초기화됐다: 지난 경고는 확인한 것으로 바꾸고, 다시 알릴 수 있게 한다
+        warned[key] = level; dirty = true;
+        markRead((e) => e.sid === 'usage:' + key);
+      }
+    }
+  }
+  if (dirty) fs.writeFile(WARN_PATH, JSON.stringify(warned), () => {});
 }
 
 // ---------- 버튼 덱 ----------
@@ -333,21 +434,57 @@ let stateJson = '';
 const clients = new Set();
 const ORDER = { waiting: 0, working: 1, idle: 2 };
 const workingSince = new Map(); // 세션이 언제부터 작업 중인지
+const waitSince = new Map(); // 언제부터 입력을 기다리는지
+const reminded = new Map(); // 입력 대기를 몇 번 다시 알렸는지
+const stalledIds = new Set(); // 출력이 끊겼다고 이미 알린 세션
+const MIN = 60_000;
 function tick() {
   const all = [...collectAdapters(), ...safe(collectPushed, [])];
   const firstRun = !prevStates;
-  diffEvents(all);
+  diffEvents(all); // 끝난 세션의 runSince 는 여기서 기록에 쓰이므로 아래에서 지운다
+  const now = Date.now();
+  const ids = new Set(all.map((s) => s.id));
+  for (const m of [runSince, workingSince, waitSince, reminded, stalledIds]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
   for (const s of all) {
-    if (s.state !== 'working') { workingSince.delete(s.id); continue; }
-    if (!workingSince.has(s.id)) workingSince.set(s.id, firstRun ? s.updatedAt : Date.now());
-    s.since = workingSince.get(s.id);
+    if (s.state === 'idle') { for (const m of [runSince, workingSince, waitSince, reminded, stalledIds]) m.delete(s.id); continue; }
+    if (!runSince.has(s.id)) runSince.set(s.id, firstRun ? s.updatedAt : now);
+    if (s.state === 'working') {
+      waitSince.delete(s.id); reminded.delete(s.id);
+      if (!workingSince.has(s.id)) workingSince.set(s.id, firstRun ? s.updatedAt : now);
+      s.since = workingSince.get(s.id);
+      // 출력이 끊긴 세션. 마지막 출력 시각(activeAt)을 알려 주는 어댑터의 세션만 본다.
+      const quiet = s.activeAt ? now - s.activeAt : 0;
+      if (config.stallMinutes > 0 && quiet > config.stallMinutes * MIN) {
+        s.stalled = true;
+        if (!stalledIds.has(s.id)) {
+          stalledIds.add(s.id);
+          if (!firstRun) addEvent('stalled', { ...s, summary: `${Math.floor(quiet / MIN)}분째 출력이 없습니다. 멈췄거나 오래 걸리는 명령을 돌리는 중일 수 있습니다.` });
+        }
+      } else if (stalledIds.delete(s.id)) markRead((e) => e.sid === s.id && e.kind === 'stalled'); // 다시 출력이 나오기 시작했다
+    } else {
+      workingSince.delete(s.id); stalledIds.delete(s.id);
+      const every = config.waitingRemindMinutes * MIN;
+      if (!waitSince.has(s.id)) {
+        waitSince.set(s.id, firstRun ? s.updatedAt : now);
+        // 서버를 켜기 전부터 기다리던 세션은 지나간 횟수만큼 이미 알린 것으로 친다.
+        reminded.set(s.id, every > 0 ? Math.min(3, Math.floor((now - waitSince.get(s.id)) / every)) : 0);
+      }
+      s.since = waitSince.get(s.id);
+      const n = reminded.get(s.id) || 0;
+      if (every > 0 && n < 3 && now - s.since >= every * (n + 1)) {
+        reminded.set(s.id, n + 1);
+        addEvent('remind', { ...s, summary: `${Math.floor((now - s.since) / MIN)}분째 답을 기다리고 있습니다.` });
+      }
+    }
   }
   const cutoff = Date.now() - config.idleHours * 3600_000;
   const sessions = all.filter((s) => s.state !== 'idle' || s.updatedAt >= cutoff)
     .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.updatedAt - a.updatedAt).slice(0, 40);
+  const usage = safe(() => buildUsage(all), state.usage);
+  safe(() => checkUsage(usage));
   state = {
     sessions, events, mac, at: Date.now(), deck: publicDeck(), weather, build: pageBuild(), providers: safe(providerList, []),
-    usage: safe(() => buildUsage(all), state.usage),
+    usage, push: notifyTargets(config.notify),
   };
   const json = JSON.stringify({ ...state, at: 0 });
   if (json !== stateJson) {
@@ -447,6 +584,22 @@ const server = http.createServer((req, res) => {
       .catch((e) => json(400, { ok: false, message: e.message }));
     return;
   }
+  // 끝난 작업 기록 (최근 7일)
+  if (url.pathname === '/api/history' && req.method === 'GET') return json(200, { items: history });
+  // 세션이 돌고 있는 앱을 맥에서 앞으로 가져온다. 세션 번호만 받는다.
+  if (url.pathname === '/api/sessions/open' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
+    readBody(req).then(async (body) => json(200, await openSession(String(body.id || '')))).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
+    return;
+  }
+  // 휴대폰 알림 시험 발송
+  if (url.pathname === '/api/notify/test' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
+    if (!notifyTargets(config.notify).length) return json(200, { ok: false, message: 'config.json 의 notify 에 보낼 곳을 먼저 적어 주세요' });
+    sendNotify(config.notify, { kind: 'done', title: 'Agent Deck 시험 알림', body: '이 알림이 보이면 연결된 것입니다.' })
+      .then((rs) => json(200, { ok: rs.every((r) => r.ok), results: rs }));
+    return;
+  }
   // 버튼 누르기: 아이패드에서도 가능. 버튼 번호만 받는다.
   if (url.pathname === '/api/deck/run' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
@@ -462,7 +615,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/events/read' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false });
     readBody(req).then((body) => {
-      for (const e of events) if (body.all || e.id === body.id) e.read = true;
+      for (const e of events) if (body.all || e.id === body.id || (body.sid && e.sid === body.sid)) e.read = true;
       fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
       tick();
       json(200, { ok: true });
@@ -519,9 +672,17 @@ if (ARGS.includes('--help') || ARGS.includes('-h')) {
   node server.mjs --port 9000   다른 포트로 실행
   node server.mjs --install     맥에 로그인할 때 자동으로 실행되게 등록 (바로 시작됨)
   node server.mjs --uninstall   자동 실행 해제
+  node server.mjs --notify-test 휴대폰 알림(config.json 의 notify) 시험 발송
 
   다른 기기 연결(QR): 서버를 켠 뒤 맥에서 http://localhost:8787/connect`);
   process.exit(0);
+}
+if (ARGS.includes('--notify-test')) {
+  const targets = notifyTargets(config.notify);
+  if (!targets.length) { console.error('config.json 의 notify 에 보낼 곳(ntfy · telegram · webhook)이 없습니다. README 의 "휴대폰 알림"을 참고해 주세요.'); process.exit(1); }
+  const rs = await sendNotify(config.notify, { kind: 'done', title: 'Agent Deck 시험 알림', body: '이 알림이 보이면 연결된 것입니다.' });
+  for (const r of rs) console.log(`  ${r.target}: ${r.ok ? '보냈습니다' : '실패 · ' + r.message}`);
+  process.exit(rs.every((r) => r.ok) ? 0 : 1);
 }
 if (ARGS.includes('--install') || ARGS.includes('--uninstall')) {
   if (process.platform !== 'darwin') { console.error('자동 실행 등록은 macOS에서만 됩니다.'); process.exit(1); }

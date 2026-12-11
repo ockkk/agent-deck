@@ -137,7 +137,7 @@
   .empty { margin: auto; text-align: center; color: var(--ink-3); font-weight: 600; padding: 24px 12px; font-size: 14px; }
 
   /* 세션 행 */
-  .row { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 14px; }
+  .row { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 12px 14px; }
   .row.live { background: rgba(24,28,76,.42); border-color: rgba(255,255,255,.26); }
   .ico { position: relative; width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; background: #fff; box-shadow: 0 6px 16px -8px rgba(0,0,0,.5); }
   .ico svg { width: 28px; height: 28px; }
@@ -216,6 +216,33 @@
   .ev.unread { border-color: rgba(134,242,220,.55); background: rgba(24,28,76,.42); }
   .ev.unread.waiting { border-color: var(--amber); }
   .ev.seen { opacity: .62; }
+  /* 입력 대기 · 멈춘 듯: 눈에 먼저 들어오게 */
+  .pill.rose { color: var(--rose); }
+  .row.waiting { border-color: var(--amber); box-shadow: inset 3px 0 0 var(--amber); }
+  .row.stalled { border-color: var(--rose); box-shadow: inset 3px 0 0 var(--rose); }
+  .row.waiting .side .ago { color: var(--amber); } .row.stalled .side .ago { color: var(--rose); }
+  /* 행을 누르면 맥에서 세션이 열리고, 내용은 이 버튼으로 본다 */
+  /* 상태는 글자로만(누르는 것이 아님), 상세는 테두리가 있는 버튼으로 구별한다. 두 열 모두 너비를 고정해 행마다 같은 자리에 온다. */
+  .row .side { width: 80px; gap: 3px; }
+  .row .side .st { font-size: 13.5px; font-weight: 800; color: var(--ink-3); white-space: nowrap; }
+  .row .side .st.mint { color: var(--mint); } .row .side .st.amber { color: var(--amber); } .row .side .st.rose { color: var(--rose); }
+  .row .side .ago { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .row .det { appearance: none; font: inherit; font-size: 13px; font-weight: 800; color: var(--ink); background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.38); border-radius: 12px; width: 58px; height: 40px; padding: 0; cursor: pointer; white-space: nowrap; }
+  .row .det::after { content: ' ›'; color: var(--ink-3); }
+  .row .det:active { background: rgba(255,255,255,.3); }
+  .row.opening { opacity: .6; }
+  .ico u.stalled { background: var(--rose); animation: none; }
+  .ev.remind .top b { color: var(--amber); } .ev.stalled .top b, .ev.usage .top b { color: var(--rose); }
+  .ev.unread.remind { border-color: var(--amber); } .ev.unread.stalled, .ev.unread.usage { border-color: var(--rose); }
+  /* 끝난 작업 기록 */
+  .sh-body .hday { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 6px; font-size: 13px; font-weight: 800; color: var(--ink); white-space: normal; }
+  .sh-body .hday:first-child { margin-top: 0; } .sh-body .hday span { font-weight: 600; color: var(--ink-3); }
+  .sh-body .hrow { display: grid; grid-template-columns: 44px 26px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 2px; border-top: 1px solid rgba(255,255,255,.1); font-size: 14px; line-height: 1.35; white-space: normal; }
+  .sh-body .hrow > div { font-size: inherit; line-height: inherit; white-space: normal; min-width: 0; }
+  .sh-body .hrow .hm { font-size: 12.5px; color: var(--ink-3); } .sh-body .hrow .dur { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+  .sh-body .hrow b { display: block; color: var(--ink); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sh-body .hrow small { display: block; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sh-body .hrow .ico { width: 26px; height: 26px; border-radius: 9px; } .sh-body .hrow .ico img, .sh-body .hrow .ico svg { width: 16px; height: 16px; } .sh-body .hrow .ico img.full { width: 100%; height: 100%; }
   .key .kt { font-size: 22px; font-weight: 800; line-height: 28px; }
   .key.running { background: rgba(255,155,130,.26); border-color: #ff9b82; }
 
@@ -271,10 +298,11 @@
     .card.grow { flex: none; }
     .list, .u-list { flex: none; overflow: visible; }
     #events { max-height: 420px; overflow-y: auto; }
-    .row { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; padding: 8px 11px; }
+    .row { grid-template-columns: 36px minmax(0, 1fr) auto auto; gap: 8px; padding: 8px 11px; }
     .row .ico { width: 36px; height: 36px; border-radius: 12px; } .row .ico img, .row .ico svg { width: 22px; height: 22px; } .row .ico img.full { width: 100%; height: 100%; }
     .row .t { font-size: 15px; } .ln { font-size: 13px; margin-top: 1px; }
-    .side { gap: 2px; } .side .pill { padding: 3px 9px; font-size: 12px; } .side .ago { font-size: 11.5px; }
+    .row .side { width: 70px; gap: 1px; } .row .side .st { font-size: 12.5px; } .side .ago { font-size: 11.5px; }
+    .row .det { width: 50px; height: 38px; font-size: 12.5px; }
     .ev { padding: 9px 11px; } .well { border-radius: 16px; }
     .sec:not(:first-child) { margin-top: 4px; }
     /* 작업 중 행은 제목 + 한 줄만 (자세한 내용은 눌러서 본다) */
@@ -359,7 +387,7 @@
 
   <section class="col" id="right">
     <div class="card grow">
-      <div class="head"><h2>알림</h2><span class="pill dim" id="evCount"></span><button class="pill" id="evClear" hidden>지우기</button></div>
+      <div class="head"><h2>알림</h2><span class="pill dim" id="evCount"></span><button class="pill" id="histBtn">기록</button><button class="pill" id="evClear" hidden>지우기</button></div>
       <div class="list" id="events"></div>
     </div>
   </section>
@@ -376,7 +404,7 @@
     <div class="pfoot"><button id="eAdd" class="sp">+ 버튼 추가</button><button id="eCancel">취소</button><button id="eSave" class="primary">저장</button></div>
   </div>
 </div>
-<div id="sheet" hidden><div class="panel"><div class="sh-head" id="shHead"></div><div class="sh-body" id="shBody"></div><div class="pfoot"><span class="sp"></span><button id="shClose">닫기</button></div></div></div>
+<div id="sheet" hidden><div class="panel"><div class="sh-head" id="shHead"></div><div class="sh-body" id="shBody"></div><div class="pfoot"><span class="sp"></span><button id="shOpen" hidden>맥에서 열기</button><button id="shClose">닫기</button></div></div></div>
 <div id="standby" hidden><div id="sbBox"><div class="time num" id="sbTime"></div><div class="sub" id="sbDate"></div><div class="st" id="sbState"></div></div></div>
 <div id="toast" role="status"></div>
 
@@ -398,6 +426,7 @@ function prov(id) {
   return out;
 }
 const STATE = { working: ['작업 중', 'mint'], waiting: ['입력 대기', 'amber'], idle: ['대기', 'dim'] };
+const KIND = { done: '완료', waiting: '입력 대기', remind: '아직 입력 대기', stalled: '멈춘 듯', usage: '한도 경고' };
 
 const PAGE_BUILD = '__BUILD__'; // 서버가 내려줄 때 채운다. 서버의 값과 달라지면 화면을 새로 고친다.
 let data = null;
@@ -424,6 +453,14 @@ const elapsed = (t) => {
   const m = Math.floor(Math.max(0, Date.now() - t) / 60000);
   return m < 1 ? '방금 시작' : m < 60 ? `${m}분째` : `${Math.floor(m / 60)}시간 ${m % 60}분째`;
 };
+const mins = (ms) => { const m = Math.floor(Math.max(0, ms) / 60000); return m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간 ${m % 60}분`; };
+// 세션 행 오른쪽의 시간 표시: 작업 중은 걸린 시간, 입력 대기는 기다린 시간, 멈춘 듯은 조용한 시간
+// 한 시간이 넘으면 뒷말을 빼서 칸 너비를 넘지 않게 한다 (상태 글자가 이미 무엇인지 말해 준다).
+const span = (ms, tail) => mins(ms) + (ms < 3600000 ? tail : '');
+const rowTime = (s) => s.stalled && s.activeAt ? span(Date.now() - s.activeAt, '째 조용')
+  : s.state === 'working' && s.since ? (Date.now() - s.since < 60000 ? '방금 시작' : span(Date.now() - s.since, '째'))
+  : s.state === 'waiting' && s.since ? (Date.now() - s.since < 60000 ? '방금 멈춤' : span(Date.now() - s.since, '째 대기'))
+  : ago(s.updatedAt);
 const until = (t) => {
   const m = Math.round((t - Date.now()) / 60000);
   if (m <= 0) return '곧 초기화';
@@ -490,18 +527,19 @@ function renderSessions() {
   $('counts').innerHTML = `<span class="pill mint">작업 <span class="num">${n('working')}</span></span> ` +
     (n('waiting') ? `<span class="pill amber">입력 대기 <span class="num">${n('waiting')}</span></span> ` : '') +
     `<span class="pill dim">대기 <span class="num">${n('idle')}</span></span>`;
+  document.title = (n('waiting') ? `(${n('waiting')}) ` : '') + 'Agent Deck'; // 입력 대기가 있으면 탭 제목에도 표시
   $('filters').innerHTML = `<button class="tab" data-f="all" aria-pressed="${filter === 'all'}">전체 <b class="num">${all.length}</b></button>` +
     (data.providers || []).map((p) => [p.id, prov(p.id)]).map(([id, p]) => `<button class="tab" data-f="${id}" aria-pressed="${filter === id}">${esc(p.name)} <b class="num">${all.filter((s) => s.provider === id).length}</b></button>`).join('');
   const rows = all.filter((s) => filter === 'all' || s.provider === filter);
   const rowHtml = (s) => {
-    const [label, tone] = STATE[s.state];
+    const [label, tone] = s.stalled ? ['멈춘 듯', 'rose'] : STATE[s.state];
     const live = s.state !== 'idle';
-    return `<div class="well row${live ? ' live' : ''}" data-id="${esc(s.id)}">${icon(s.provider, s.state)}
+    return `<div class="well row${live ? ' live' : ''}${s.state === 'waiting' ? ' waiting' : ''}${s.stalled ? ' stalled' : ''}" data-id="${esc(s.id)}">${icon(s.provider, s.stalled ? 'stalled' : s.state)}
       <div style="min-width:0"><div class="t">${esc(s.title)}</div>
         ${live && s.request ? `<div class="ln"><em>요청</em><span>${esc(s.request)}</span></div>` : ''}
         ${s.summary ? `<div class="ln sum"><em>요약</em><span>${esc(s.summary)}</span></div>` : ''}
         <div class="meta">${esc([s.app, s.project, s.model].filter(Boolean).join(' · '))}</div></div>
-      <div class="side"><span class="pill ${tone}">${label}</span><span class="ago">${s.state === 'working' && s.since ? elapsed(s.since) : ago(s.updatedAt)}</span></div></div>`;
+      <div class="side"><span class="st ${tone}">${label}</span><span class="ago">${rowTime(s)}</span></div><button class="det" data-detail="${esc(s.id)}" aria-label="상세 보기">상세</button></div>`;
   };
   // 상태별로 묶어 보여준다: 입력 대기(있을 때만) → 작업 중 → 대기.
   const group = (st, title, tone, always) => {
@@ -522,7 +560,7 @@ function renderEvents() {
   $('evCount').style.display = evs.length ? '' : 'none';
   const evHtml = (e) =>
     `<div class="well ev ${e.kind} ${e.read === false ? 'unread' : 'seen'}${freshIds.has(e.id) ? ' fresh' : ''}" data-ev="${esc(e.id)}" data-sid="${esc(e.sid || '')}">${icon(e.provider, '', true)}<div style="min-width:0">
-      <div class="top"><b>${e.kind === 'done' ? '완료' : '입력 대기'}</b>${esc(prov(e.provider).name)}${e.project ? ' · ' + esc(e.project) : ''}<span>${ago(e.at)}</span></div>
+      <div class="top"><b>${KIND[e.kind] || esc(e.kind)}</b>${esc(prov(e.provider).name)}${e.project ? ' · ' + esc(e.project) : ''}<span>${ago(e.at)}</span></div>
       <div class="t">${esc(e.title)}</div>${e.text ? `<div class="x">${esc(e.text)}</div>` : ''}</div></div>`;
   $('events').innerHTML = evs.length
     ? `<div class="sec mint"><i></i>확인하지 않은 알림 <span class="num">${unread.length}</span>${unread.length ? '<button class="pill" id="evReadAll">모두 확인</button>' : ''}</div>` +
@@ -536,6 +574,7 @@ function renderMac() {
   $('mac').innerHTML = `<span class="dot${online ? '' : ' off'}"></span><span class="host">${online ? esc(m.host || 'Mac') : '연결 끊김'}</span>` +
     `<span class="pill">CPU <span class="num">${m.cpu ?? 0}%</span></span>` +
     (m.battery != null ? `<span class="pill">${m.charging ? '충전' : '배터리'} <span class="num">${m.battery}%</span></span>` : '') +
+    `<button class="pill" id="pushBtn">푸시 ${((data && data.push) || []).length ? '켬' : '끔'}</button>` +
     `<button class="pill" id="soundBtn">소리 ${sound ? '켬' : '끔'}</button><button class="pill" id="sbBtn">대기화면 ${standbyOn ? '켬' : '끔'}</button>`;
 }
 
@@ -556,10 +595,35 @@ function renderDeck() {
 function openSheet(id) {
   const s = (data.sessions || []).find((x) => x.id === id);
   if (!s) return;
-  const [label, tone] = STATE[s.state];
+  const [label, tone] = s.stalled ? ['멈춘 듯', 'rose'] : STATE[s.state];
+  $('shOpen').hidden = !s.canOpen; $('shOpen').dataset.sid = s.id;
   $('shHead').innerHTML = `${icon(s.provider, s.state)}<div class="t">${esc(s.title)}<div class="meta">${esc([s.app, s.project, s.model].filter(Boolean).join(' · '))}</div></div><span class="pill ${tone}">${label}</span>`;
   $('shBody').innerHTML = (s.request ? `<h4>요청</h4><div>${esc(s.request)}</div>` : '') + (s.summary ? `<h4>마지막 응답</h4><div>${esc(s.summary)}</div>` : '') +
-    `<h4>시간</h4><div>${s.state === 'working' && s.since ? elapsed(s.since) + ' 작업 중' : ago(s.updatedAt) + ' 마지막 활동'}</div>`;
+    `<h4>시간</h4><div>${s.state === 'working' && s.since ? elapsed(s.since) + ' 작업 중' + (s.stalled && s.activeAt ? ` · ${mins(Date.now() - s.activeAt)}째 출력 없음` : '')
+      : s.state === 'waiting' && s.since ? `${mins(Date.now() - s.since)}째 입력을 기다리는 중` : ago(s.updatedAt) + ' 마지막 활동'}</div>`;
+  $('sheet').hidden = false;
+}
+// 끝난 작업 기록: 오늘부터 날짜별로, 건수와 걸린 시간 합계를 함께 보여 준다.
+async function openHistory() {
+  let items;
+  try { items = (await fetch('/api/history').then((x) => x.json())).items; } catch { items = null; }
+  if (!items) return toast('기록을 불러오지 못했습니다');
+  const days = new Map();
+  for (const h of items) { const k = new Date(h.at).toDateString(); if (!days.has(k)) days.set(k, []); days.get(k).push(h); }
+  const today = new Date().toDateString();
+  if (!days.has(today)) days.set(today, []);
+  const keys = [...days.keys()].sort((a, b) => new Date(b) - new Date(a));
+  const p2 = (n) => String(n).padStart(2, '0');
+  $('shOpen').hidden = true;
+  $('shHead').innerHTML = `<div class="t">끝난 작업 기록<div class="meta">최근 7일</div></div>`;
+  $('shBody').innerHTML = keys.map((k) => {
+    const list = days.get(k), total = list.reduce((a, h) => a + (h.ms || 0), 0);
+    const name = k === today ? '오늘' : new Date(k).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
+    return `<div class="hday">${name}<span>${list.length}건${total ? ' · 합계 ' + mins(total) : ''}</span></div>` +
+      (list.length ? list.map((h) => { const d = new Date(h.at); return `<div class="hrow"><div class="hm num">${p2(d.getHours())}:${p2(d.getMinutes())}</div>${icon(h.provider, '', true)}` +
+        `<div><b>${esc(h.title)}</b><small>${esc([prov(h.provider).name, h.project].filter(Boolean).join(' · '))}</small></div><div class="dur num">${h.ms >= 60000 ? mins(h.ms) : h.ms ? '1분 미만' : ''}</div></div>`; }).join('')
+        : '<div class="none">아직 끝난 작업이 없습니다</div>');
+  }).join('');
   $('sheet').hidden = false;
 }
 async function pressKey(el) {
@@ -676,9 +740,10 @@ function onState(next) {
     if (fresh.length) {
       freshIds = new Set(fresh.map((e) => e.id));
       const e = fresh[0];
-      if (e.kind === 'waiting') wake();
-      toast(`${e.kind === 'done' ? '완료' : '입력 대기'} · ${prov(e.provider).name} · ${e.title}`);
+      if (e.kind !== 'done') wake();
+      toast(`${KIND[e.kind] || e.kind} · ${prov(e.provider).name} · ${e.title}`);
       chime();
+      if (e.kind !== 'done' && e.kind !== 'usage') setTimeout(chime, 450); // 내 차례인 알림은 두 번 울린다
       $('events').scrollTop = 0;
     }
   }
@@ -703,19 +768,38 @@ document.addEventListener('click', (e) => {
     folds[b.dataset.fold] = !folded(b.dataset.fold); localStorage.folds = JSON.stringify(folds);
     renderSessions(); renderEvents(); return;
   }
-  const row = e.target.closest('.row[data-id]');
-  if (row) return openSheet(row.dataset.id);
   const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+  // 세션을 맥에서 연다. 열 수 없는 세션(밀어 넣기로 들어온 세션 등)은 상세를 보여 준다.
+  const openOnMac = (id, el) => {
+    const s = (data.sessions || []).find((x) => x.id === id);
+    if (!s) return;
+    if (!s.canOpen) return openSheet(id);
+    if (el) el.classList.add('opening');
+    post('/api/sessions/open', { id }).then((r) => (r ? r.json() : { ok: false, message: '맥에 연결할 수 없습니다' }))
+      .then((r) => { if (el) el.classList.remove('opening'); toast(r.ok ? `맥에서 열었습니다 · ${s.title}` : '열지 못했습니다 · ' + (r.message || '')); if (r.ok) $('sheet').hidden = true; });
+  };
+  const row = e.target.closest('.row[data-id]');
+  if (row) { // 세션을 열어 봤으면 그 세션의 알림은 확인한 것으로 바꾼다
+    if ((data.events || []).some((x) => x.sid === row.dataset.id && x.read === false)) post('/api/events/read', { sid: row.dataset.id });
+    return b && b.dataset.detail ? openSheet(row.dataset.id) : openOnMac(row.dataset.id, row);
+  }
   if (b && b.id === 'evReadAll') return post('/api/events/read', { all: true });
   const ev = e.target.closest('.ev[data-ev]');
   if (ev) {
-    // 알림을 누르면 확인한 것으로 바꾸고, 해당 세션이 아직 목록에 있으면 상세를 연다.
-    if (ev.classList.contains('unread')) post('/api/events/read', { id: ev.dataset.ev });
-    if (ev.dataset.sid && (data.sessions || []).some((x) => x.id === ev.dataset.sid)) openSheet(ev.dataset.sid);
+    // 알림을 누르면 확인한 것으로 바꾸고, 해당 세션이 아직 목록에 있으면 맥에서 연다.
+    if (ev.classList.contains('unread')) post('/api/events/read', ev.dataset.sid ? { sid: ev.dataset.sid } : { id: ev.dataset.ev }); // 같은 세션의 알림은 함께 확인
+    if (ev.dataset.sid) openOnMac(ev.dataset.sid, ev);
     return;
   }
   if (!b) return;
   if (b.id === 'shClose') $('sheet').hidden = true;
+  else if (b.id === 'histBtn') openHistory();
+  else if (b.id === 'shOpen') openOnMac(b.dataset.sid);
+  else if (b.id === 'pushBtn') {
+    if (!(data.push || []).length) return toast('휴대폰 알림이 꺼져 있습니다. 맥의 config.json 에서 notify 를 채우면 켜집니다 (README 의 "휴대폰 알림").');
+    toast('시험 알림을 보내는 중…');
+    post('/api/notify/test', {}).then((r) => (r ? r.json() : { ok: false })).then((r) => toast(r.ok ? `시험 알림을 보냈습니다 (${data.push.join(' · ')})` : '시험 알림 실패 · ' + ((r.results || []).filter((x) => !x.ok).map((x) => `${x.target} ${x.message}`).join(', ') || r.message || '맥에 연결할 수 없습니다')));
+  }
   else if (b.id === 'evClear') fetch('/api/events/clear', { method: 'POST' });
   else if (b.id === 'sbBtn') { standbyOn = !standbyOn; localStorage.standby = standbyOn ? 'on' : 'off'; renderMac(); }
   else if (b.dataset.key) pressKey(b);

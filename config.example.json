@@ -4,5 +4,9 @@
   "weather": { "name": "서울", "lat": 37.5665, "lon": 126.978 },
   "liveLimits": false,
   "tailscale": true,
+  "notify": { "ntfy": "", "telegram": { "token": "", "chat": "" }, "webhook": "", "events": ["done", "waiting", "remind", "stalled", "usage"], "details": true },
+  "waitingRemindMinutes": 10,
+  "stallMinutes": 15,
+  "usageWarn": [80, 95],
   "budgets": { "claudeFiveHourOutput": 0, "claudeWeekOutput": 0, "agyDaySteps": 0, "agyWeekSteps": 0 }
 }
