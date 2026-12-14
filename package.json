@@ -9,7 +9,9 @@
   "scripts": {
     "start": "node server.mjs",
     "install-service": "node server.mjs --install",
-    "uninstall-service": "node server.mjs --uninstall"
+    "uninstall-service": "node server.mjs --uninstall",
+    "test": "node --test test/",
+    "install-hooks": "node server.mjs --install-hooks"
   },
   "engines": { "node": ">=22.5" },
   "os": ["darwin"]

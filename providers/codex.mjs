@@ -1,6 +1,7 @@
 // Codex (CLI · 데스크톱 앱)
 import path from 'node:path';
 import { HOME, clip, statOf, projectName, tailJsonLines, query } from '../lib/util.mjs';
+import { hookStore, mergeHook } from '../lib/hooks.mjs';
 
 const CODEX = path.join(HOME, '.codex');
 function codexTail(file) {
@@ -22,6 +23,8 @@ function codexTail(file) {
   return { running: !!running, summary, limits, mtime };
 }
 let codexLimits = null;
+// 훅으로 받은 신호 (lib/hooks.mjs). 실행 기록에는 "승인을 기다리는 중"이 남지 않아서, 입력 대기는 훅이 있어야 잡힌다.
+const hooks = hookStore();
 function collectCodex() {
   const rows = query(path.join(CODEX, 'state_5.sqlite'),
     `select id, rollout_path, cwd, coalesce(nullif(name,''), title) as title, first_user_message as req,
@@ -34,10 +37,12 @@ function collectCodex() {
     const t = codexTail(r.rollout_path);
     if (t.limits && (!newest || t.limits.at > newest.at)) newest = t.limits;
     const live = t.running && Date.now() - t.mtime < 30 * 60_000;
+    const h = hooks.get(r.id, r.rollout_path);
+    const { state, note } = mergeHook(live ? 'working' : 'idle', t.mtime, t.mtime, h);
     out.push({
       id: r.id, app: 'Codex', link: `codex://threads/${encodeURIComponent(r.id)}`,
-      title: clip(r.title, 80) || '제목 없음', project: projectName(r.cwd), state: live ? 'working' : 'idle',
-      updatedAt: Math.max(Number(r.ts) || 0, live ? t.mtime : 0), ...(live ? { activeAt: t.mtime } : {}),
+      title: clip(r.title, 80) || '제목 없음', project: projectName(r.cwd), state, ...(note ? { note } : {}),
+      updatedAt: Math.max(Number(r.ts) || 0, live ? t.mtime : 0, state !== 'idle' ? h?.at || 0 : 0), ...(state === 'working' ? { activeAt: Math.max(t.mtime, h?.at || 0) } : {}),
       request: /^\s*[<#]/.test(r.req || '') ? '' : clip(r.req), summary: t.summary, model: r.model || '', tokens: Number(r.tokens_used) || 0,
     });
   }
@@ -67,4 +72,6 @@ export default {
   detect: () => !!statOf(CODEX),
   collect: collectCodex,
   usage,
+  // POST /api/ingest/codex — 훅이 보내는 세션 신호 (이 맥에서만 받는다). true 를 돌려주면 서버가 화면을 바로 새로 그린다.
+  ingest: (body) => (body.hook_event_name ? hooks.take(body) : false),
 };

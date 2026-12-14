@@ -30,6 +30,7 @@ export default {
       summary: clip(r.lastAnswer),            // 선택: 마지막 응답
       model: r.model || '',                   // 선택
       app: 'MyTool',                          // 선택: 세션 카드 아래에 보일 앱 이름
+      // note: '권한 요청 · Bash: npm install', // 선택: 입력 대기일 때 무엇을 기다리는지 한 줄
       // activeAt: r.lastOutputAt,            // 선택: 마지막 출력 시각 (ms). 주면 작업 중에 오래 조용할 때 "멈춘 듯"으로 알린다
       // pid: r.pid,                          // 선택: 프로세스 번호. 주면 "맥에서 열기"가 그 프로세스의 터미널·앱을 찾는다
       // link: `mytool://session/${r.id}`,    // 선택: 이 세션을 바로 여는 주소. 주면 "맥에서 열기"가 이 주소를 연다
@@ -51,6 +52,6 @@ export default {
   // 선택: 서버가 켜질 때 한 번. ctx.dataDir 은 이 어댑터가 파일을 남겨도 되는 폴더.
   start(ctx) {},
 
-  // 선택: POST /api/ingest/mytool 로 온 JSON 을 받는다 (이 맥에서 보낸 것만).
+  // 선택: POST /api/ingest/mytool 로 온 JSON 을 받는다 (이 맥에서 보낸 것만). true 를 돌려주면 화면을 바로 새로 그린다.
   ingest(body, ctx) {},
 };

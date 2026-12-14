@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { hookStore, mergeHook } from '../lib/hooks.mjs';
 import { HOME, HOUR, LIMITS_TTL, clip, readJson, statOf, pidAlive, projectName, tailJsonLines, getJson, fmtTok, liveBars } from '../lib/util.mjs';
 
 const CLAUDE = path.join(HOME, '.claude');
@@ -35,6 +36,13 @@ function subagentMtime(dir) {
   try { for (const f of fs.readdirSync(path.join(dir, 'subagents'))) if (f.endsWith('.jsonl')) newest = Math.max(newest, statOf(path.join(dir, 'subagents', f))?.mtimeMs || 0); } catch {}
   return newest;
 }
+// 훅으로 받은 신호 (lib/hooks.mjs).
+// 상태 파일은 "권한을 기다리는 중"을 알려 주지 않고 몇 초 늦게 바뀌므로, 훅이 있으면 그쪽을 먼저 믿는다.
+const hooks = hookStore();
+// 상태 파일의 값과 훅 신호를 합친다.
+export function claudeState(raw, fileAt, transcriptAt, h) {
+  return mergeHook(raw === 'busy' ? 'working' : /wait|permission|block|ask/.test(raw) ? 'waiting' : 'idle', fileAt, transcriptAt, h);
+}
 function collectClaude() {
   const dir = path.join(CLAUDE, 'sessions');
   let files = [];
@@ -43,15 +51,16 @@ function collectClaude() {
   for (const f of files) {
     const s = readJson(path.join(dir, f));
     if (!s || !s.sessionId || !pidAlive(s.pid)) continue;
-    const raw = String(s.status || 'idle');
-    const state = raw === 'busy' ? 'working' : /wait|permission|block|ask/.test(raw) ? 'waiting' : 'idle';
     const t = claudeTranscript(s.cwd || '', s.sessionId);
+    const h = hooks.get(s.sessionId);
+    const { state, note } = claudeState(String(s.status || 'idle'), s.statusUpdatedAt || 0, t.mtime || 0, h);
     out.push({
       id: s.sessionId, app: 'Claude Code',
       title: s.name || projectName(s.cwd), project: projectName(s.cwd), state,
-      updatedAt: s.statusUpdatedAt || s.updatedAt || s.startedAt,
+      updatedAt: Math.max(s.statusUpdatedAt || s.updatedAt || s.startedAt || 0, h?.at || 0),
+      ...(note ? { note } : {}), // 무엇을 기다리는지 (권한 요청한 도구 등)
       // 마지막으로 출력이 있었던 시각 (멈춘 세션을 가려내는 데 쓴다)
-      ...(state === 'working' ? { activeAt: Math.max(t.mtime || 0, subagentMtime(t.dir), s.statusUpdatedAt || 0) } : {}),
+      ...(state === 'working' ? { activeAt: Math.max(t.mtime || 0, subagentMtime(t.dir), s.statusUpdatedAt || 0, h?.at || 0) } : {}),
       pid: s.pid, // "맥에서 열기"용. 화면으로는 보내지 않는다
       // 데스크톱 앱의 세션은 앱이 그 세션을 바로 여는 주소가 있다. 터미널에서 돌린 세션은 터미널 앱만 앞으로 온다.
       ...(s.entrypoint === 'claude-desktop' && /^local_[A-Za-z0-9-]{1,64}$/.test(s.hostSessionId || '') ? { link: `claude://claude.ai/epitaxy/${s.hostSessionId}` } : {}),
@@ -194,8 +203,10 @@ export default {
     { name: 'tokens', every: 20_000, run: scanClaudeTokens },
     { name: 'limits', every: 5 * 60_000, run: async (ctx) => { if (!ctx.config.liveLimits) { claudeApi = null; return; } await pollClaudeLimits(); } },
   ],
-  // POST /api/ingest/claude — 상태줄 스크립트가 보내는 한도 정보 (이 맥에서만 받는다)
+  // POST /api/ingest/claude — 훅이 보내는 세션 신호, 상태줄 스크립트가 보내는 한도 정보 (이 맥에서만 받는다)
+  // true 를 돌려주면 서버가 화면을 바로 새로 그린다.
   ingest(body) {
+    if (body.hook_event_name) return hooks.take(body);
     if (!body.rate_limits) return;
     claudeLimits = { rate_limits: body.rate_limits, at: Date.now() };
     fs.writeFile(limitsPath, JSON.stringify(claudeLimits), () => {});

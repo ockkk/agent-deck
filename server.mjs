@@ -14,6 +14,7 @@ import { HOME, sqliteOk, clip, readJson, statOf } from './lib/util.mjs';
 import { qrTerminal, qrSvg } from './lib/qr.mjs';
 import { tailscaleStatus, tailscaleServeOff } from './lib/tailscale.mjs';
 import { sendNotify, notifyTargets, NOTIFY_KINDS } from './lib/notify.mjs';
+import { HOOK_TOOLS, withHooks, withoutHooks, hasHooks, editSettings, settingsPath } from './lib/hooks.mjs';
 
 if (!sqliteOk) {
   console.error(`Agent Deck은 Node.js 22.5 이상이 필요합니다 (지금: ${process.version}). https://nodejs.org 에서 새 버전을 설치해 주세요.`);
@@ -21,13 +22,14 @@ if (!sqliteOk) {
 }
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const DATA = path.join(ROOT, 'data');
+// AGENT_DECK_DATA · AGENT_DECK_CONFIG: 시험할 때 기록과 설정을 다른 곳에 두게 한다.
+const DATA = process.env.AGENT_DECK_DATA || path.join(ROOT, 'data');
 const ARGS = process.argv.slice(2);
 const argValue = (name) => { const i = ARGS.indexOf(name); return i >= 0 ? ARGS[i + 1] : undefined; };
 fs.mkdirSync(DATA, { recursive: true });
 
 // ---------- 설정 ----------
-const CONFIG_PATH = path.join(ROOT, 'config.json');
+const CONFIG_PATH = process.env.AGENT_DECK_CONFIG || path.join(ROOT, 'config.json');
 const DEFAULTS = {
   port: 8787,
   token: '',
@@ -260,14 +262,29 @@ let events = readJson(EVENTS_PATH, []);
 let prevStates = null;
 const KIND_LABEL = { done: '완료', waiting: '입력 대기', remind: '아직 입력 대기', stalled: '멈춘 듯', usage: '한도 경고' };
 const providerName = (id) => pushed.sources[id]?.name || adapters.find((a) => a.id === id)?.name || id;
+// 세션별 설정 (data/prefs.json). muted: 목록에는 두고 알림만 끈다 · hidden: 목록에서도 숨기고 알림도 끈다.
+const PREFS_PATH = path.join(DATA, 'prefs.json');
+const prefs = { muted: {}, hidden: {}, ...(readJson(PREFS_PATH) || {}) };
+const isQuiet = (id) => !!(prefs.muted[id] || prefs.hidden[id]);
+function setPrefs(id, b) {
+  for (const k of ['muted', 'hidden']) {
+    if (!(k in b)) continue;
+    if (b[k]) prefs[k][id] = Date.now(); else delete prefs[k][id];
+  }
+  if (isQuiet(id)) markRead((e) => e.sid === id); // 끈 세션의 지난 알림은 확인한 것으로 둔다
+  fs.writeFile(PREFS_PATH, JSON.stringify(prefs), () => {});
+}
 function addEvent(kind, s, at = Date.now(), announce = true) {
+  if (announce && kind === 'done') addHistory(s, at); // 알림을 끈 세션도 기록에는 남긴다
+  if (isQuiet(s.id)) return;
   // read: 화면에서 확인했는지. 처음 켤 때 채워 넣는 지난 기록은 확인한 것으로 둔다.
-  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, sid: s.id, title: s.title, project: s.project, text: s.summary || '', read: !announce };
+  // 입력 대기 알림에는 무엇을 기다리는지(note)를 싣는다.
+  const text = (kind === 'waiting' && s.note) || s.summary || '';
+  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, sid: s.id, title: s.title, project: s.project, text, read: !announce };
   events.unshift(ev);
   events = events.slice(0, 60);
   if (announce) {
     fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
-    if (kind === 'done') addHistory(s, at);
     pushOut(ev);
   }
 }
@@ -432,7 +449,8 @@ async function pollWeather() {
 let state = { sessions: [], usage: [], events: [], deck: [], mac, at: 0 };
 let stateJson = '';
 const clients = new Set();
-const ORDER = { waiting: 0, working: 1, idle: 2 };
+// 급한 순서: 내 차례(입력 대기) → 멈춘 듯 → 작업 중 → 끝남
+const rank = (s) => (s.state === 'waiting' ? 0 : s.stalled ? 1 : s.state === 'working' ? 2 : 3);
 const workingSince = new Map(); // 세션이 언제부터 작업 중인지
 const waitSince = new Map(); // 언제부터 입력을 기다리는지
 const reminded = new Map(); // 입력 대기를 몇 번 다시 알렸는지
@@ -445,7 +463,15 @@ function tick() {
   const now = Date.now();
   const ids = new Set(all.map((s) => s.id));
   for (const m of [runSince, workingSince, waitSince, reminded, stalledIds]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
+  for (const k of ['muted', 'hidden']) {
+    for (const id of Object.keys(prefs[k])) {
+      if (ids.has(id)) prefs[k][id] = now; // 마지막으로 본 시각. 일주일 넘게 안 보이는 세션의 설정은 지운다
+      else if (now - prefs[k][id] > 7 * 24 * 3600_000) delete prefs[k][id];
+    }
+  }
   for (const s of all) {
+    if (prefs.muted[s.id]) s.muted = true;
+    if (prefs.hidden[s.id]) s.hidden = true;
     if (s.state === 'idle') { for (const m of [runSince, workingSince, waitSince, reminded, stalledIds]) m.delete(s.id); continue; }
     if (!runSince.has(s.id)) runSince.set(s.id, firstRun ? s.updatedAt : now);
     if (s.state === 'working') {
@@ -479,7 +505,7 @@ function tick() {
   }
   const cutoff = Date.now() - config.idleHours * 3600_000;
   const sessions = all.filter((s) => s.state !== 'idle' || s.updatedAt >= cutoff)
-    .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.updatedAt - a.updatedAt).slice(0, 40);
+    .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt).slice(0, 40);
   const usage = safe(() => buildUsage(all), state.usage);
   safe(() => checkUsage(usage));
   state = {
@@ -574,7 +600,7 @@ const server = http.createServer((req, res) => {
     if (!a?.ingest) return json(404, { ok: false });
     let body = '';
     req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
-    req.on('end', () => { try { a.ingest(JSON.parse(body), ctx); res.writeHead(204).end(); } catch { res.writeHead(400).end(); } });
+    req.on('end', () => { try { if (a.ingest(JSON.parse(body), ctx) === true) tick(); res.writeHead(204).end(); } catch { res.writeHead(400).end(); } });
     return;
   }
   // 밀어 넣기: 어떤 도구든 자기 세션 상태·사용량을 보낸다. 이 맥에서는 키 없이, 다른 기기에서는 접속 키로.
@@ -590,6 +616,18 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/sessions/open' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
     readBody(req).then(async (body) => json(200, await openSession(String(body.id || '')))).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
+    return;
+  }
+  // 세션별 설정: 알림 끄기(muted) · 목록에서 숨기기(hidden)
+  if (url.pathname === '/api/sessions/prefs' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
+    readBody(req).then((body) => {
+      const id = String(body.id || '').slice(0, 300);
+      if (!id) return json(400, { ok: false, message: '세션 번호가 필요합니다' });
+      setPrefs(id, body);
+      tick();
+      json(200, { ok: true });
+    }).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
     return;
   }
   // 휴대폰 알림 시험 발송
@@ -673,9 +711,32 @@ if (ARGS.includes('--help') || ARGS.includes('-h')) {
   node server.mjs --install     맥에 로그인할 때 자동으로 실행되게 등록 (바로 시작됨)
   node server.mjs --uninstall   자동 실행 해제
   node server.mjs --notify-test 휴대폰 알림(config.json 의 notify) 시험 발송
+  node server.mjs --install-hooks [claude|codex]    Claude Code · Codex 가 끝남·권한 요청을 바로 알려 주게 훅 추가
+  node server.mjs --uninstall-hooks [claude|codex]  추가했던 훅 제거
 
   다른 기기 연결(QR): 서버를 켠 뒤 맥에서 http://localhost:8787/connect`);
   process.exit(0);
+}
+if (ARGS.includes('--install-hooks') || ARGS.includes('--uninstall-hooks')) {
+  const on = ARGS.includes('--install-hooks');
+  // 도구 이름을 주면 그 도구만, 안 주면 이 맥에 있는 도구 전부
+  const named = Object.keys(HOOK_TOOLS).filter((t) => ARGS.includes(t));
+  const tools = named.length ? named : Object.keys(HOOK_TOOLS).filter((t) => statOf(path.dirname(settingsPath(t))));
+  if (!tools.length) { console.log('훅을 지원하는 에이전트(Claude Code · Codex)를 이 맥에서 찾지 못했습니다.'); process.exit(0); }
+  let failed = false;
+  for (const t of tools) {
+    const name = HOOK_TOOLS[t].name, file = settingsPath(t);
+    try {
+      const changed = editSettings((st) => (on ? withHooks(st, PORT, t) : withoutHooks(st, t)), t);
+      if (!on) console.log(changed ? `${name}: Agent Deck 이 추가한 훅을 지웠습니다. 다른 훅은 그대로입니다.` : `${name}: 지울 훅이 없습니다.`);
+      else {
+        console.log(`${name}: ${changed ? '훅을 추가했습니다' : '이미 추가되어 있습니다'} (${file})`);
+        if (changed) console.log(`  원래 파일은 ${path.basename(file)}.agent-deck.bak 으로 남겼습니다. 새로 여는 세션부터 끝남·권한 요청이 바로 전달됩니다.`);
+        if (changed && t === 'codex') console.log('  Codex 는 새 훅을 직접 검토해 허용해야 실행합니다. Codex 를 열어 훅 검토 안내가 나오면 Agent Deck 훅(127.0.0.1 로 보내는 curl)을 허용해 주세요.');
+      }
+    } catch (e) { failed = true; console.error(`${name}: ${e.message}`); }
+  }
+  process.exit(failed ? 1 : 0);
 }
 if (ARGS.includes('--notify-test')) {
   const targets = notifyTargets(config.notify);
@@ -806,7 +867,8 @@ setInterval(tick, 3000);
 setInterval(() => { sampleMac(); }, 5000);
 setInterval(sampleBattery, 20000);
 setInterval(pollWeather, 15 * 60_000);
-setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000);
+// 화면은 이 신호가 끊기면 연결이 죽은 것으로 보고 다시 붙는다 (맥이 잠들면 연결이 끊겼다는 오류조차 오지 않는다).
+setInterval(() => { for (const res of clients) res.write('event: ping\ndata: 1\n\n'); }, 10000);
 
 server.on('error', (e) => {
   console.error(e.code === 'EADDRINUSE' ? `${PORT}번 포트를 이미 쓰고 있습니다. Agent Deck이 이미 켜져 있거나, --port 로 다른 포트를 지정해 주세요.` : e.message);
@@ -818,6 +880,9 @@ server.listen(PORT, '0.0.0.0', async () => {
   setInterval(() => refreshNet().catch(() => {}), 5 * 60_000);
   console.log('Agent Deck 실행 중');
   printAddresses();
+  const hookLine = Object.keys(HOOK_TOOLS).filter((t) => adapters.some((a) => a.id === t && safe(() => a.detect(ctx), false)))
+    .map((t) => `${HOOK_TOOLS[t].name} ${hasHooks(readJson(settingsPath(t), {}), t) ? '켜짐' : '꺼짐'}`);
+  if (hookLine.length) console.log(`  훅 (끝남·권한 요청을 바로 전달): ${hookLine.join(' · ')}${hookLine.some((l) => l.endsWith('꺼짐')) ? '   켜기: node server.mjs --install-hooks' : ''}`);
   console.log(found.length ? `  찾은 에이전트: ${found.join(', ')}` : '  이 맥에서 에이전트 기록을 찾지 못했습니다. 에이전트를 한 번 실행하면 나타납니다.');
   console.log('  아이패드·휴대폰 Safari에서 위 주소를 열고, 공유 → "홈 화면에 추가"를 하세요. 끄려면 Ctrl+C');
 });

@@ -48,7 +48,8 @@ find_node() {
 if [ "${1:-}" = "--uninstall" ]; then
   [ -f "$DIR/server.mjs" ] || fail "$DIR 에 설치된 Agent Deck 이 없습니다."
   NODE="$(find_node || true)"
-  if [ -n "$NODE" ]; then "$NODE" "$DIR/server.mjs" --uninstall || true
+  # Claude Code · Codex 설정에 넣어 둔 훅도 함께 지운다 (넣은 적이 없으면 아무 일도 하지 않는다).
+  if [ -n "$NODE" ]; then "$NODE" "$DIR/server.mjs" --uninstall-hooks >/dev/null 2>&1 || true; "$NODE" "$DIR/server.mjs" --uninstall || true
   else
     launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.agent-deck.server.plist" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/com.agent-deck.server.plist"

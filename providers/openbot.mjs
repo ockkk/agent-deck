@@ -14,12 +14,25 @@ function openbotTail(threadId) {
   return { state: 'idle', mtime };
 }
 const OPENBOT_DB = path.join(HOME, 'Library', 'Application Support', 'OpenBot', 'openbot.db');
+// 봇이 사용자에게 질문하고 답을 기다리는 중인지 (질문 요청 기록은 있는데 응답 기록이 아직 없다).
+function pendingPrompt(threadId, turnId) {
+  const [p] = query(OPENBOT_DB, `select json_extract(a.payload_json, '$.requestId') as rid from projection_thread_activities a
+     where a.thread_id = ? and a.turn_id = ? and a.activity_type = 'prompt.requested'
+       and not exists (select 1 from projection_thread_activities b where b.thread_id = a.thread_id and b.activity_type = 'prompt.resolved'
+                          and json_extract(b.payload_json, '$.requestId') = json_extract(a.payload_json, '$.requestId'))
+     order by a.created_at desc limit 1`, threadId, turnId);
+  if (!p) return null;
+  const [m] = query(OPENBOT_DB, `select message_json as j from projection_thread_messages where thread_id = ? and item_type = 'question_prompt' order by created_at desc limit 1`, threadId);
+  let q = null;
+  try { const qp = JSON.parse(m.j).questionPrompt; if (qp.requestId === p.rid) q = qp.questions?.[0]; } catch {}
+  return { note: clip('질문 · ' + (q?.header || q?.question || '답을 기다립니다'), 200) };
+}
 function collectOpenBotDb() {
   return query(OPENBOT_DB, `select t.thread_id as id, t.title, t.active_turn_id as turn, t.updated_at as ts, a.model, json_extract(a.agent_json, '$.name') as agent,
       (select status from projection_turns u where u.thread_id = t.thread_id order by u.started_at desc limit 1) as last
-    from projection_threads t left join projection_agents a on a.agent_id = t.agent_id order by t.updated_at desc limit 30`).map((r) => ({
+    from projection_threads t left join projection_agents a on a.agent_id = t.agent_id order by t.updated_at desc limit 30`).map((r) => ({ ...r, ask: r.turn ? pendingPrompt(r.id, r.turn) : null })).map((r) => ({
     id: r.id, app: 'OpenBot',
-    title: clip(r.title, 80) || r.agent || '봇', project: r.agent || '', state: r.turn ? 'working' : 'idle',
+    title: clip(r.title, 80) || r.agent || '봇', project: r.agent || '', state: r.ask ? 'waiting' : r.turn ? 'working' : 'idle', ...(r.ask ? { note: r.ask.note } : {}),
     updatedAt: Date.parse(r.ts) || 0, request: '', summary: r.last === 'failed' ? '마지막 실행이 오류로 끝났습니다.' : '', model: r.model || '',
   }));
 }
