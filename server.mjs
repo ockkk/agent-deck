@@ -10,10 +10,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { HOME, sqliteOk, clip, readJson, statOf } from './lib/util.mjs';
+import { HOME, sqliteOk, clip, readJson, statOf, stripTags } from './lib/util.mjs';
 import { qrTerminal, qrSvg } from './lib/qr.mjs';
 import { tailscaleStatus, tailscaleServeOff } from './lib/tailscale.mjs';
 import { sendNotify, notifyTargets, NOTIFY_KINDS } from './lib/notify.mjs';
+import { forecast } from './lib/forecast.mjs';
 import { HOOK_TOOLS, withHooks, withoutHooks, hasHooks, editSettings, settingsPath } from './lib/hooks.mjs';
 
 if (!sqliteOk) {
@@ -48,12 +49,15 @@ const DEFAULTS = {
   waitingRemindMinutes: 10, // 입력 대기가 이만큼 이어지면 다시 알린다 (세 번까지). 0이면 끔
   stallMinutes: 15, // 작업 중인데 이 시간 동안 출력이 없으면 "멈춘 듯"으로 알린다. 0이면 끔
   usageWarn: [80, 95], // 실제 한도가 이 퍼센트를 넘을 때마다 알린다. [] 이면 끔
+  // 방해 금지 시간대 ("23:00" ~ "08:00"). 이 시간에는 소리와 휴대폰 알림을 내지 않고 목록에만 쌓는다. 비워 두면 끔.
+  // allowWaiting 이 true 면 입력 대기 알림만은 그대로 울린다.
+  quiet: { from: '', to: '', allowWaiting: true },
 };
 
 function loadConfig() {
   let user = {};
   try { user = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch {}
-  const cfg = { ...DEFAULTS, ...user, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) },
+  const cfg = { ...DEFAULTS, ...user, budgets: { ...DEFAULTS.budgets, ...(user.budgets || {}) }, weather: { ...DEFAULTS.weather, ...(user.weather || {}) }, quiet: { ...DEFAULTS.quiet, ...(user.quiet || {}) },
     notify: { ...DEFAULTS.notify, ...(user.notify || {}), telegram: { ...DEFAULTS.notify.telegram, ...(user.notify?.telegram || {}) } } };
   if (!cfg.token) {
     cfg.token = crypto.randomBytes(12).toString('hex');
@@ -262,30 +266,44 @@ let events = readJson(EVENTS_PATH, []);
 let prevStates = null;
 const KIND_LABEL = { done: '완료', waiting: '입력 대기', remind: '아직 입력 대기', stalled: '멈춘 듯', usage: '한도 경고' };
 const providerName = (id) => pushed.sources[id]?.name || adapters.find((a) => a.id === id)?.name || id;
-// 세션별 설정 (data/prefs.json). muted: 목록에는 두고 알림만 끈다 · hidden: 목록에서도 숨기고 알림도 끈다.
+// 세션별 설정 (data/prefs.json). muted: 목록에는 두고 알림만 끈다 · hidden: 목록에서도 숨기고 알림도 끈다 · names: 직접 붙인 이름.
 const PREFS_PATH = path.join(DATA, 'prefs.json');
-const prefs = { muted: {}, hidden: {}, ...(readJson(PREFS_PATH) || {}) };
+const prefs = { muted: {}, hidden: {}, names: {}, ...(readJson(PREFS_PATH) || {}) };
 const isQuiet = (id) => !!(prefs.muted[id] || prefs.hidden[id]);
 function setPrefs(id, b) {
   for (const k of ['muted', 'hidden']) {
     if (!(k in b)) continue;
     if (b[k]) prefs[k][id] = Date.now(); else delete prefs[k][id];
   }
+  if ('name' in b) { // 빈 이름이면 원래 제목으로 돌아간다
+    const name = clip(stripTags(b.name), 80);
+    if (name) prefs.names[id] = { name, at: Date.now() }; else delete prefs.names[id];
+  }
   if (isQuiet(id)) markRead((e) => e.sid === id); // 끈 세션의 지난 알림은 확인한 것으로 둔다
   fs.writeFile(PREFS_PATH, JSON.stringify(prefs), () => {});
 }
+// 방해 금지 시간대인지. 자정을 넘는 시간대("23:00" ~ "08:00")도 된다.
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+function inQuiet(now = new Date()) {
+  const a = HHMM.exec(config.quiet?.from || ''), b = HHMM.exec(config.quiet?.to || '');
+  if (!a || !b) return false;
+  const from = a[1] * 60 + +a[2], to = b[1] * 60 + +b[2], t = now.getHours() * 60 + now.getMinutes();
+  return from === to ? false : from < to ? t >= from && t < to : t >= from || t < to;
+}
+const hushed = (kind) => inQuiet() && !(config.quiet.allowWaiting !== false && (kind === 'waiting' || kind === 'remind'));
 function addEvent(kind, s, at = Date.now(), announce = true) {
   if (announce && kind === 'done') addHistory(s, at); // 알림을 끈 세션도 기록에는 남긴다
   if (isQuiet(s.id)) return;
   // read: 화면에서 확인했는지. 처음 켤 때 채워 넣는 지난 기록은 확인한 것으로 둔다.
   // 입력 대기 알림에는 무엇을 기다리는지(note)를 싣는다.
   const text = (kind === 'waiting' && s.note) || s.summary || '';
-  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, sid: s.id, title: s.title, project: s.project, text, read: !announce };
+  const ev = { id: crypto.randomUUID(), kind, at, provider: s.provider, sid: s.id, title: s.title, project: s.project, text, read: !announce, ...(announce && hushed(kind) ? { silent: true } : {}) }; // silent: 방해 금지 중이라 소리 없이 쌓인 알림
   events.unshift(ev);
   events = events.slice(0, 60);
   if (announce) {
     fs.writeFile(EVENTS_PATH, JSON.stringify(events), () => {});
     pushOut(ev);
+    fireTriggers(ev);
   }
 }
 // 이미 처리한 알림은 스스로 확인한 것으로 바꾼다 (다시 일을 시킨 세션의 완료 알림, 답을 준 세션의 입력 대기 알림 등).
@@ -298,7 +316,7 @@ function markRead(match) {
 // 휴대폰으로 보내기 (config.notify). 실패는 서버 기록에만 남긴다.
 function pushOut(ev) {
   const n = config.notify || {};
-  if (!notifyTargets(n).length || !(Array.isArray(n.events) ? n.events : NOTIFY_KINDS).includes(ev.kind)) return;
+  if (ev.silent || !notifyTargets(n).length || !(Array.isArray(n.events) ? n.events : NOTIFY_KINDS).includes(ev.kind)) return;
   const head = `${KIND_LABEL[ev.kind] || ev.kind} · ${providerName(ev.provider)}`;
   const msg = n.details === false ? { kind: ev.kind, title: head, body: '' }
     : { kind: ev.kind, title: head + (ev.project ? ' · ' + ev.project : ''), body: clip([ev.title, ev.text].filter(Boolean).join('\n'), 300) };
@@ -369,10 +387,15 @@ function checkUsage(usage) {
 
 // ---------- 버튼 덱 ----------
 // 아이패드는 "몇 번 버튼을 눌렀다"만 보낼 수 있고, 버튼이 실제로 하는 일은 이 맥에서만 정하고 바꿀 수 있다.
-const DECK_PATH = path.join(ROOT, 'deck.json');
-const DECK_TYPES = ['app', 'url', 'shortcut', 'shell', 'ipad', 'timer'];
+const DECK_PATH = process.env.AGENT_DECK_DECK || path.join(ROOT, 'deck.json');
+const DECK_TYPES = ['app', 'url', 'shortcut', 'shell', 'flow', 'ipad', 'timer'];
+// 워크플로우(flow)의 한 단계가 할 수 있는 일. wait 는 초 단위로 쉰다.
+const STEP_TYPES = ['shell', 'app', 'url', 'shortcut', 'wait'];
+// 자동 실행 조건: 이 종류의 알림이 생기면 버튼을 누른 것처럼 실행한다. 맥에서 연 화면에서만 정할 수 있다.
+const DECK_WHEN = ['done', 'waiting', 'stalled', 'usage'];
+const RUNS_ON_MAC = ['app', 'url', 'shortcut', 'shell', 'flow'];
 // 맥에서 임의 명령을 돌릴 수 있는 종류. 이 종류의 버튼 내용은 맥에서 연 화면에서만 만들고 바꿀 수 있다.
-const MAC_ONLY_TYPES = ['shortcut', 'shell'];
+const MAC_ONLY_TYPES = ['shortcut', 'shell', 'flow'];
 const DECK_COLORS = ['mint', 'blue', 'violet', 'pink', 'amber', 'coral'];
 // 처음 실행할 때의 버튼: 이 맥에 설치된 앱만 넣는다.
 const hasApp = (name) => ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(HOME, 'Applications')].some((d) => statOf(path.join(d, name + '.app')));
@@ -392,22 +415,81 @@ function cleanDeck(list) {
     icon: String(b.icon || '').slice(0, 8),
     color: DECK_COLORS.includes(b.color) ? b.color : 'mint',
     type: DECK_TYPES.includes(b.type) ? b.type : 'app',
-    value: String(b.value || '').slice(0, 2000),
+    value: String(b.value || '').slice(0, 4000),
+    ...(b.type === 'flow' ? { steps: (Array.isArray(b.steps) ? b.steps : []).slice(0, 12).map((x) => ({ type: STEP_TYPES.includes(x?.type) ? x.type : 'shell', value: String(x?.value || '').slice(0, 4000) })) } : {}),
+    ...(RUNS_ON_MAC.includes(b.type) && DECK_WHEN.includes(b.when) ? { when: b.when } : {}),
+    ...(RUNS_ON_MAC.includes(b.type) && b.confirm ? { confirm: true } : {}),
+    ...(RUNS_ON_MAC.includes(b.type) && Number(b.timeout) > 0 ? { timeout: Math.min(60, Math.max(1, Math.round(Number(b.timeout)))) } : {}), // 한 단계의 제한 시간(분). 없으면 2분
   }));
 }
 let deck = (() => { try { return cleanDeck(readJson(DECK_PATH)?.buttons); } catch { return DEFAULT_DECK; } })();
-const publicDeck = () => deck.map((b) => ({ id: b.id, label: b.label, icon: b.icon, color: b.color, type: b.type, ...(b.type === 'ipad' || b.type === 'timer' ? { value: b.value } : {}) }));
-const run = (cmd, args, timeout = 30_000) => new Promise((resolve) => {
-  execFile(cmd, args, { timeout, cwd: HOME, maxBuffer: 1 << 20 }, (err, out, errOut) =>
-    resolve({ ok: !err, message: clip(err ? errOut || err.message : out, 120) }));
+const running = new Map(); // 실행 중인 버튼 → { step, total }
+const publicDeck = () => deck.map((b) => ({
+  id: b.id, label: b.label, icon: b.icon, color: b.color, type: b.type,
+  ...(b.type === 'ipad' || b.type === 'timer' ? { value: b.value } : {}),
+  ...(b.when ? { when: b.when } : {}), ...(b.confirm ? { confirm: true } : {}),
+  ...(running.has(b.id) ? { run: running.get(b.id) } : {}),
+}));
+const run = (cmd, args, timeout = 30_000, env = null) => new Promise((resolve) => {
+  execFile(cmd, args, { timeout, cwd: HOME, maxBuffer: 1 << 20, ...(env ? { env: { ...process.env, ...env } } : {}) }, (err, out, errOut) => {
+    const text = String(err ? [errOut, out].filter(Boolean).join('\n') || err.message : out || errOut || '').trim();
+    resolve({ ok: !err, message: err?.killed ? '제한 시간을 넘겨 멈췄습니다' : clip(text, 120), out: text.slice(-4000) });
+  });
 });
-function runButton(b) {
-  switch (b.type) {
-    case 'app': return run('open', ['-a', b.value]);
-    case 'url': return /^[a-z][a-z0-9+.-]*:/i.test(b.value) ? run('open', [b.value]) : { ok: false, message: '주소 형식이 아닙니다' };
-    case 'shortcut': return run('shortcuts', ['run', b.value], 120_000);
-    case 'shell': return run('/bin/zsh', ['-lc', b.value], 120_000);
+function runStep(x, limit, env) {
+  switch (x.type) {
+    case 'app': return run('open', ['-a', x.value]);
+    case 'url': return /^[a-z][a-z0-9+.-]*:/i.test(x.value) ? run('open', [x.value]) : { ok: false, message: '주소 형식이 아닙니다' };
+    case 'shortcut': return run('shortcuts', ['run', x.value], limit, env);
+    case 'shell': return x.value.trim() ? run('/bin/zsh', ['-lc', x.value], limit, env) : { ok: false, message: '명령이 비어 있습니다' };
+    case 'wait': return new Promise((resolve) => setTimeout(() => resolve({ ok: true, message: '' }), Math.min(600, Math.max(1, Number(x.value) || 1)) * 1000));
     default: return { ok: false, message: '이 맥에서 실행하는 버튼이 아닙니다' };
+  }
+}
+// 실행 기록: 누가(직접 · 자동) 언제 눌렀고 단계마다 어떻게 끝났는지. 명령 출력은 맥에서 연 화면에만 보여 준다.
+const RUNS_PATH = path.join(DATA, 'runs.json');
+let runLog = (() => { const v = readJson(RUNS_PATH); return Array.isArray(v) ? v : []; })();
+// 버튼 하나를 실행한다. 워크플로우는 단계를 차례로 돌리고, 한 단계가 실패하면 거기서 멈춘다.
+// ctx: 자동 실행을 일으킨 알림. 명령에는 환경 변수(AGENT_DECK_*)로만 넘겨, 제목 같은 글자가 명령으로 해석되지 않게 한다.
+async function runButton(b, cause = 'manual', ctx = null) {
+  if (running.has(b.id)) return { ok: false, message: '이미 실행 중입니다' };
+  const steps = b.type === 'flow' ? b.steps || [] : [{ type: b.type, value: b.value }];
+  if (!steps.length) return { ok: false, message: '단계가 없습니다' };
+  const env = ctx ? { AGENT_DECK_EVENT: ctx.kind, AGENT_DECK_TITLE: ctx.title || '', AGENT_DECK_PROJECT: ctx.project || '', AGENT_DECK_AGENT: ctx.provider || '', AGENT_DECK_TEXT: ctx.text || '' } : null;
+  const limit = (b.timeout || 2) * MIN, at = Date.now(), done = [];
+  let result = { ok: true, message: '' };
+  try {
+    for (let i = 0; i < steps.length; i++) {
+      running.set(b.id, { step: i + 1, total: steps.length });
+      if (steps.length > 1 || i === 0) broadcastDeck();
+      const t = Date.now();
+      const r = await runStep(steps[i], limit, env);
+      done.push({ type: steps[i].type, ok: r.ok, ms: Date.now() - t, out: r.out || r.message || '' });
+      result = { ok: r.ok, message: r.ok || steps.length === 1 ? r.message : `${i + 1}단계 실패 · ${r.message}` };
+      if (!r.ok) break;
+    }
+  } finally { running.delete(b.id); }
+  runLog.unshift({ id: b.id, label: b.label, icon: b.icon, at, ms: Date.now() - at, ok: result.ok, cause, total: steps.length, ...(ctx ? { title: ctx.title || '' } : {}), steps: done });
+  runLog = runLog.slice(0, 50);
+  fs.writeFile(RUNS_PATH, JSON.stringify(runLog), () => {});
+  console.log(`[deck] ${b.label} (${b.type}, ${cause}) → ${result.ok ? 'ok' : '실패: ' + result.message}`);
+  broadcastDeck();
+  return { ...result, ms: Date.now() - at };
+}
+// 버튼의 실행 상태만 바뀌었을 때: 세션을 다시 모으지 않고 덱만 갈아 끼워 내보낸다.
+function broadcastDeck() {
+  if (!stateJson) return;
+  state = { ...state, deck: publicDeck() };
+  stateJson = JSON.stringify(state);
+  for (const res of clients) res.write(`data: ${stateJson}\n\n`);
+}
+// 자동 실행: 알림이 생기면 조건이 맞는 버튼을 누른 것처럼 돌린다. 같은 버튼은 10초 안에 다시 돌리지 않는다.
+const firedAt = new Map();
+function fireTriggers(ev) {
+  for (const b of deck) {
+    if (b.when !== ev.kind || Date.now() - (firedAt.get(b.id) || 0) < 10_000) continue;
+    firedAt.set(b.id, Date.now());
+    runButton(b, 'auto', ev).catch((e) => console.error('[deck]', e.message));
   }
 }
 function readBody(req, allowForm = false) {
@@ -450,6 +532,55 @@ let state = { sessions: [], usage: [], events: [], deck: [], mac, at: 0 };
 let stateJson = '';
 const clients = new Set();
 // 급한 순서: 내 차례(입력 대기) → 멈춘 듯 → 작업 중 → 끝남
+// ---------- 타임라인 (최근 24시간 동안 세션이 일하고 기다린 구간) ----------
+const SPANS_PATH = path.join(DATA, 'timeline.json');
+let spans = readJson(SPANS_PATH, []) || [];
+const openSpan = new Map(); // 세션 id → 지금 이어지고 있는 구간
+let spansSaved = 0;
+function trackSpans(all, now) {
+  const seen = new Set();
+  for (const s of all) {
+    if (s.state === 'idle' || s.hidden) continue;
+    const st = s.stalled ? 'stalled' : s.state;
+    seen.add(s.id);
+    let sp = openSpan.get(s.id);
+    if (!sp || sp.s !== st || now - sp.b > 2 * MIN) { // 상태가 바뀌었거나 (맥이 잠들어) 한동안 끊겼으면 새 구간
+      sp = { id: s.id, p: s.provider, t: s.title, s: st, a: now, b: now };
+      spans.push(sp); openSpan.set(s.id, sp);
+    }
+    sp.b = now; sp.t = s.title;
+  }
+  for (const id of [...openSpan.keys()]) if (!seen.has(id)) openSpan.delete(id);
+  if (now - spansSaved > MIN) {
+    spansSaved = now;
+    spans = spans.filter((x) => now - x.b < 24 * 3600_000).slice(-3000);
+    fs.writeFile(SPANS_PATH, JSON.stringify(spans), () => {});
+  }
+}
+
+// ---------- 사용량 추이 (5분마다 적어 두고, 막대에 추이와 한도 도달 예상 시각을 붙인다) ----------
+const USAGE_LOG_PATH = path.join(DATA, 'usage-log.json');
+const usageLog = readJson(USAGE_LOG_PATH, {}) || {};
+const usageEst = new Map(); // 막대 → { trend, fullAt }. 5분마다만 다시 계산해서 화면이 쉴 새 없이 바뀌지 않게 한다
+let usageLogAt = 0;
+function trackUsage(usage, now = Date.now()) {
+  const due = now - usageLogAt >= 5 * MIN;
+  for (const u of usage) for (const b of u.bars) {
+    if (!b.resetAt) continue; // 실제 한도만
+    const k = `${u.id}:${b.label}`;
+    const log = usageLog[k] || (usageLog[k] = []);
+    if (due) {
+      if (log.length && b.pct < log[log.length - 1].p - 5) log.length = 0; // 초기화됐다
+      log.push({ t: now, p: Math.round(b.pct * 10) / 10 });
+      while (log.length && now - log[0].t > 6 * 3600_000) log.shift();
+      usageEst.set(k, { trend: log.slice(-36).map((x) => x.p), fullAt: forecast(log, b.resetAt, now) });
+    }
+    const est = usageEst.get(k);
+    if (est && est.trend.length > 2) { b.trend = est.trend; if (est.fullAt > now) b.fullAt = est.fullAt; }
+  }
+  if (due) { usageLogAt = now; fs.writeFile(USAGE_LOG_PATH, JSON.stringify(usageLog), () => {}); }
+}
+
 const rank = (s) => (s.state === 'waiting' ? 0 : s.stalled ? 1 : s.state === 'working' ? 2 : 3);
 const workingSince = new Map(); // 세션이 언제부터 작업 중인지
 const waitSince = new Map(); // 언제부터 입력을 기다리는지
@@ -459,6 +590,11 @@ const MIN = 60_000;
 function tick() {
   const all = [...collectAdapters(), ...safe(collectPushed, [])];
   const firstRun = !prevStates;
+  for (const s of all) { // 제목 정리: 꼬리표를 걷어 내고, 직접 붙인 이름이 있으면 그 이름을 쓴다
+    const own = prefs.names[s.id];
+    if (own) { s.title = own.name; s.renamed = true; }
+    else s.title = clip(stripTags(s.title), 80) || clip(stripTags(s.request), 80) || s.project || '제목 없음';
+  }
   diffEvents(all); // 끝난 세션의 runSince 는 여기서 기록에 쓰이므로 아래에서 지운다
   const now = Date.now();
   const ids = new Set(all.map((s) => s.id));
@@ -468,6 +604,10 @@ function tick() {
       if (ids.has(id)) prefs[k][id] = now; // 마지막으로 본 시각. 일주일 넘게 안 보이는 세션의 설정은 지운다
       else if (now - prefs[k][id] > 7 * 24 * 3600_000) delete prefs[k][id];
     }
+  }
+  for (const id of Object.keys(prefs.names)) {
+    if (ids.has(id)) prefs.names[id].at = now;
+    else if (now - prefs.names[id].at > 7 * 24 * 3600_000) delete prefs.names[id];
   }
   for (const s of all) {
     if (prefs.muted[s.id]) s.muted = true;
@@ -503,14 +643,16 @@ function tick() {
       }
     }
   }
+  safe(() => trackSpans(all, now));
   const cutoff = Date.now() - config.idleHours * 3600_000;
   const sessions = all.filter((s) => s.state !== 'idle' || s.updatedAt >= cutoff)
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt).slice(0, 40);
   const usage = safe(() => buildUsage(all), state.usage);
   safe(() => checkUsage(usage));
+  safe(() => trackUsage(usage));
   state = {
     sessions, events, mac, at: Date.now(), deck: publicDeck(), weather, build: pageBuild(), providers: safe(providerList, []),
-    usage, push: notifyTargets(config.notify),
+    usage, push: notifyTargets(config.notify), quiet: inQuiet(),
   };
   const json = JSON.stringify({ ...state, at: 0 });
   if (json !== stateJson) {
@@ -612,13 +754,14 @@ const server = http.createServer((req, res) => {
   }
   // 끝난 작업 기록 (최근 7일)
   if (url.pathname === '/api/history' && req.method === 'GET') return json(200, { items: history });
+  if (url.pathname === '/api/timeline' && req.method === 'GET') return json(200, { now: Date.now(), spans: spans.filter((x) => Date.now() - x.b < 12 * 3600_000) });
   // 세션이 돌고 있는 앱을 맥에서 앞으로 가져온다. 세션 번호만 받는다.
   if (url.pathname === '/api/sessions/open' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
     readBody(req).then(async (body) => json(200, await openSession(String(body.id || '')))).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
     return;
   }
-  // 세션별 설정: 알림 끄기(muted) · 목록에서 숨기기(hidden)
+  // 세션별 설정: 알림 끄기(muted) · 목록에서 숨기기(hidden) · 이름 바꾸기(name)
   if (url.pathname === '/api/sessions/prefs' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
     readBody(req).then((body) => {
@@ -629,6 +772,52 @@ const server = http.createServer((req, res) => {
       json(200, { ok: true });
     }).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
     return;
+  }
+  // 화면에서 바꾸는 설정. 알림을 보낼 곳(주소·토큰)은 화면으로 내보내지 않고, 이 맥에서 연 화면에서 새 값을 적어 넣을 수만 있다.
+  if (url.pathname === '/api/settings') {
+    if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
+    const local = isLocal(req);
+    if (req.method === 'GET') {
+      const n = config.notify;
+      return json(200, { local, settings: {
+        waitingRemindMinutes: config.waitingRemindMinutes, stallMinutes: config.stallMinutes, usageWarn: config.usageWarn, idleHours: config.idleHours, quiet: config.quiet,
+        notify: { events: Array.isArray(n.events) ? n.events : NOTIFY_KINDS, details: n.details !== false, has: { ntfy: !!n.ntfy, ntfyToken: !!n.ntfyToken, telegram: !!(n.telegram.token && n.telegram.chat), webhook: !!n.webhook } },
+      } });
+    }
+    if (req.method === 'PUT') {
+      readBody(req).then((b) => {
+        const user = readJson(CONFIG_PATH, {}) || {};
+        const num = (v, lo, hi, name) => { const x = Number(v); if (!Number.isFinite(x) || x < lo || x > hi) throw new Error(`${name}: ${lo}~${hi} 사이의 숫자여야 합니다`); return Math.round(x); };
+        if ('waitingRemindMinutes' in b) user.waitingRemindMinutes = num(b.waitingRemindMinutes, 0, 240, '다시 알림');
+        if ('stallMinutes' in b) user.stallMinutes = num(b.stallMinutes, 0, 240, '멈춘 듯');
+        if ('idleHours' in b) user.idleHours = num(b.idleHours, 1, 168, '목록에 두는 시간');
+        if ('usageWarn' in b) user.usageWarn = [...new Set((Array.isArray(b.usageWarn) ? b.usageWarn : []).map((v) => num(v, 1, 100, '한도 경고')))].sort((x, y) => x - y).slice(0, 5);
+        if (b.quiet) {
+          const q = { from: String(b.quiet.from || ''), to: String(b.quiet.to || ''), allowWaiting: b.quiet.allowWaiting !== false };
+          if ((q.from || q.to) && !(HHMM.test(q.from) && HHMM.test(q.to))) throw new Error('방해 금지: 시작과 끝 시각을 모두 정해 주세요');
+          user.quiet = q;
+        }
+        if (b.notify) {
+          const n = user.notify = { ...(user.notify || {}) };
+          if (Array.isArray(b.notify.events)) n.events = NOTIFY_KINDS.filter((k) => b.notify.events.includes(k));
+          if ('details' in b.notify) n.details = !!b.notify.details;
+          // 보낼 곳: 글자를 적으면 바꾸고, null 이면 지우고, 없으면 그대로 둔다
+          const dest = ['ntfy', 'ntfyToken', 'webhook', 'telegramToken', 'telegramChat'].filter((k) => k in b.notify && b.notify[k] !== '');
+          if (dest.length && !local) throw new Error('알림을 보낼 곳은 맥에서 연 화면에서만 바꿀 수 있습니다');
+          for (const k of dest) {
+            const v = b.notify[k] === null ? '' : String(b.notify[k]).trim().slice(0, 400);
+            if (k === 'webhook' && v && !/^https?:\/\//i.test(v)) throw new Error('웹훅 주소는 http(s)로 시작해야 합니다');
+            if (k === 'telegramToken' || k === 'telegramChat') n.telegram = { ...(n.telegram || {}), [k === 'telegramToken' ? 'token' : 'chat']: v };
+            else n[k] = v;
+          }
+        }
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(user, null, 2));
+        config = loadConfig();
+        tick();
+        json(200, { ok: true });
+      }).catch((e) => json(400, { ok: false, message: e.message || '잘못된 요청' }));
+      return;
+    }
   }
   // 휴대폰 알림 시험 발송
   if (url.pathname === '/api/notify/test' && req.method === 'POST') {
@@ -644,11 +833,14 @@ const server = http.createServer((req, res) => {
     readBody(req).then(async (body) => {
       const b = deck.find((x) => x.id === body.id);
       if (!b) return json(404, { ok: false, message: '없는 버튼입니다' });
-      const r = await runButton(b);
-      console.log(`[deck] ${b.label} (${b.type}) → ${r.ok ? 'ok' : '실패: ' + r.message}`);
+      const { out, ...r } = await runButton(b);
       json(200, r);
     }).catch(() => json(400, { ok: false, message: '잘못된 요청' }));
     return;
+  }
+  if (url.pathname === '/api/deck/runs' && req.method === 'GET') {
+    const local = isLocal(req);
+    return json(200, { local, runs: runLog.map((x) => (local ? x : { ...x, steps: x.steps.map(({ out, ...st }) => st) })) });
   }
   if (url.pathname === '/api/events/read' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(403, { ok: false });
@@ -671,20 +863,23 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/deck') {
     if (!sameOrigin(req)) return json(403, { ok: false, message: '허용되지 않은 요청' });
     const local = isLocal(req);
-    const view = () => deck.map((b) => (local || !MAC_ONLY_TYPES.includes(b.type) ? b : { ...b, value: '', locked: true }));
+    const view = () => deck.map((b) => (local || !MAC_ONLY_TYPES.includes(b.type) ? b : { ...b, value: '', ...(b.steps ? { steps: [] } : {}), locked: true }));
     if (req.method === 'GET') return json(200, { buttons: view(), local });
     if (req.method === 'PUT') {
       readBody(req).then((body) => {
         let next = cleanDeck(body.buttons);
         if (!local) {
           next = next.map((b) => {
+            // 자동 실행 · 확인 · 제한 시간은 맥에서만 정한다: 밖에서 보낸 값은 버리고 원래 값을 지킨다.
+            const { when, confirm, timeout, steps, ...rest } = b;
+            const old = deck.find((x) => x.id === b.id && x.type === b.type);
+            const keep = old ? Object.fromEntries(['when', 'confirm', 'timeout', 'steps'].filter((k) => k in old).map((k) => [k, old[k]])) : {};
             if (MAC_ONLY_TYPES.includes(b.type)) {
-              const old = deck.find((x) => x.id === b.id && x.type === b.type);
-              if (!old) throw new Error('명령·단축어 버튼은 맥에서만 만들 수 있습니다');
-              return { ...b, value: old.value };
+              if (!old) throw new Error('명령·단축어·워크플로우 버튼은 맥에서만 만들 수 있습니다');
+              return { ...rest, ...keep, value: old.value };
             }
             if (b.type === 'url' && !/^https?:\/\//i.test(b.value)) throw new Error('주소는 http(s)로 시작해야 합니다');
-            return b;
+            return { ...rest, ...keep };
           });
         }
         deck = next;

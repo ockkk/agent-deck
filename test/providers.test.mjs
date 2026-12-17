@@ -188,3 +188,30 @@ test('OpenBot 앱 데이터베이스: 답하지 않은 질문이 있으면 입�
   assert.equal(byId(list, 'rest').summary, '마지막 실행이 오류로 끝났습니다.');
   assert.equal(byId(list, 'ask').project, '리서치 봇');
 });
+
+test('stripTags: 앞에 붙은 꼬리표 묶음만 걷어 낸다', async () => {
+  const { stripTags } = await import('../lib/util.mjs');
+  assert.equal(stripTags('<a_b>x</a_b>\n<c>y</c> 할 일'), '할 일');
+  assert.equal(stripTags('<a_b> 닫히지 않은 …'), '');
+  assert.equal(stripTags('버튼을 <b>굵게</b> 바꿔 줘'), '버튼을 <b>굵게</b> 바꿔 줘');
+  assert.equal(stripTags('3 < 5 이면'), '3 < 5 이면');
+});
+
+test('describeTool: 도구 호출을 한 줄로 바꾼다', async () => {
+  const { describeTool } = await import('../lib/steps.mjs');
+  assert.equal(describeTool('Bash', { command: 'cd "/a b/c" && npm test' }), '명령 · npm test');
+  assert.equal(describeTool('Edit', { file_path: '/x/y/server.mjs' }), '수정 · server.mjs');
+  assert.equal(describeTool('function_call', '{"cmd":"ls"}'), 'function_call');
+  assert.equal(describeTool('mcp__my-server__read_page', {}), 'my server · read page');
+  assert.equal(describeTool('TodoWrite', {}), '계획 정리');
+});
+
+test('forecast: 초기화 전에 한도에 닿을 때만 시각을 돌려준다', async () => {
+  const { forecast } = await import('../lib/forecast.mjs');
+  const now = 1_800_000_000_000, M = 60_000;
+  const log = [{ t: now - 60 * M, p: 40 }, { t: now - 30 * M, p: 55 }, { t: now, p: 70 }]; // 한 시간에 30%p
+  assert.equal(forecast(log, now + 5 * 60 * M, now), now + 60 * M);
+  assert.equal(forecast(log, now + 30 * M, now), 0); // 그 전에 초기화된다
+  assert.equal(forecast([{ t: now - 60 * M, p: 40 }, { t: now, p: 40.2 }], now + 5 * 60 * M, now), 0); // 거의 늘지 않는다
+  assert.equal(forecast([{ t: now, p: 70 }], now + 5 * 60 * M, now), 0);
+});

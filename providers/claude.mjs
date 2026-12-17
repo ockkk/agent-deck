@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { hookStore, mergeHook } from '../lib/hooks.mjs';
+import { describeTool } from '../lib/steps.mjs';
 import { HOME, HOUR, LIMITS_TTL, clip, readJson, statOf, pidAlive, projectName, tailJsonLines, getJson, fmtTok, liveBars } from '../lib/util.mjs';
 
 const CLAUDE = path.join(HOME, '.claude');
@@ -28,7 +29,17 @@ function claudeTranscript(cwd, sessionId) {
       if (t && !t.startsWith('<')) request = clip(t);
     }
   }
-  return { request, summary, model, mtime, dir: file.slice(0, -6) };
+  // 최근에 쓴 도구 (오래된 것부터 최대 8개)
+  const steps = [];
+  for (let i = lines.length - 1; i >= 0 && steps.length < 8; i--) {
+    const l = lines[i];
+    if (l.isSidechain || l.type !== 'assistant' || !Array.isArray(l.message?.content)) continue;
+    for (let k = l.message.content.length - 1; k >= 0 && steps.length < 8; k--) {
+      const b = l.message.content[k];
+      if (b.type === 'tool_use') steps.push({ at: Date.parse(l.timestamp) || mtime, text: describeTool(b.name, b.input) });
+    }
+  }
+  return { request, summary, model, mtime, steps: steps.reverse(), dir: file.slice(0, -6) };
 }
 // 하위 에이전트가 일하는 동안에는 본 대화 기록이 조용하므로, 그쪽 기록의 마지막 수정 시각도 본다.
 function subagentMtime(dir) {
@@ -65,6 +76,7 @@ function collectClaude() {
       // 데스크톱 앱의 세션은 앱이 그 세션을 바로 여는 주소가 있다. 터미널에서 돌린 세션은 터미널 앱만 앞으로 온다.
       ...(s.entrypoint === 'claude-desktop' && /^local_[A-Za-z0-9-]{1,64}$/.test(s.hostSessionId || '') ? { link: `claude://claude.ai/epitaxy/${s.hostSessionId}` } : {}),
       request: t.request, summary: t.summary, model: t.model,
+      trail: t.steps, ...(state === "working" && t.steps.length ? { doing: t.steps[t.steps.length - 1].text } : {}), // 지금 하는 일
     });
   }
   return out;

@@ -26,7 +26,7 @@ test.before(async () => {
   write(path.join(HOME, '.claude', 'projects', CWD.replace(/[^a-zA-Z0-9]/g, '-'), 'h1.jsonl'), jsonl([{ type: 'user', message: { content: '배포해 줘' } }]));
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--port', String(port)], { env: { ...process.env, AGENT_DECK_HOME: HOME, AGENT_DECK_DATA: DATA, AGENT_DECK_CONFIG: CONFIG }, stdio: 'ignore' });
+  child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--port', String(port)], { env: { ...process.env, AGENT_DECK_HOME: HOME, AGENT_DECK_DATA: DATA, AGENT_DECK_CONFIG: CONFIG, AGENT_DECK_DECK: path.join(DATA, 'deck.json') }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {
     try { if ((await fetch(base + '/api/state')).ok) return; } catch {}
     await new Promise((r) => setTimeout(r, 100));
@@ -130,4 +130,100 @@ test('연결 확인 신호(ping)를 보낸다', async () => {
   reader.cancel();
   assert.ok(text.startsWith('data: '));
   assert.ok(text.includes('event: ping'));
+});
+
+const put = (p, body, headers = {}) => fetch(base + p, { method: 'PUT', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const REMOTE = { 'x-forwarded-for': '203.0.113.5', 'x-deck-key': 'test-token-0123456789ab' };
+
+test('제목: 끼워 넣은 꼬리표를 걷어 내고, 직접 붙인 이름이 있으면 그 이름을 쓴다', async () => {
+  const id = 'demo:push:t1';
+  await post('/api/sessions', { source: 'demo', id: 't1', state: 'working', title: '<saved_memories>기억</saved_memories> 결제 화면 고치기', project: 'shop' });
+  assert.equal((await session(id)).title, '결제 화면 고치기');
+  await post('/api/sessions', { source: 'demo', id: 't2', state: 'working', title: '<saved_memories> 잘린 기억 …', project: 'shop' });
+  assert.equal((await session('demo:push:t2')).title, 'shop');
+  await post('/api/sessions/prefs', { id, name: '  결제  ' });
+  assert.deepEqual([(await session(id)).title, (await session(id)).renamed], ['결제', true]);
+  await post('/api/sessions/prefs', { id, name: '' });
+  assert.equal((await session(id)).title, '결제 화면 고치기');
+});
+
+test('설정: 화면에서 바꾸면 config.json 에 저장되고, 보낼 곳은 화면으로 나가지 않는다', async () => {
+  assert.equal((await put('/api/settings', { stallMinutes: 20, usageWarn: ['90', 70], notify: { events: ['waiting'], ntfy: 'https://ntfy.sh/secret-topic-xyz' } })).status, 200);
+  const saved = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+  assert.deepEqual([saved.stallMinutes, saved.usageWarn, saved.notify.events, saved.notify.ntfy, saved.token], [20, [70, 90], ['waiting'], 'https://ntfy.sh/secret-topic-xyz', 'test-token-0123456789ab']);
+  const text = await fetch(base + '/api/settings').then((r) => r.text());
+  assert.ok(!text.includes('secret-topic') && JSON.parse(text).settings.notify.has.ntfy);
+  // 잘못된 값 · 밖에서 온 요청이 보낼 곳을 바꾸려는 경우는 거절한다
+  assert.equal((await put('/api/settings', { stallMinutes: 9999 })).status, 400);
+  assert.equal((await put('/api/settings', { quiet: { from: '23:00', to: '' } })).status, 400);
+  assert.equal((await put('/api/settings', { notify: { webhook: 'https://example.com/x' } }, REMOTE)).status, 400);
+  assert.equal((await put('/api/settings', { notify: { details: false } }, REMOTE)).status, 200);
+  assert.equal((await put('/api/settings', { notify: { ntfy: null, events: ['done', 'waiting'] }, stallMinutes: 0, usageWarn: [] })).status, 200);
+  assert.equal(JSON.parse(fs.readFileSync(CONFIG, 'utf8')).notify.ntfy, '');
+});
+
+test('방해 금지: 시간대 안에서는 소리 없는 알림으로 쌓이고, 입력 대기는 그대로 울린다', async () => {
+  const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const now = Date.now();
+  await put('/api/settings', { quiet: { from: hm(new Date(now - 3600_000)), to: hm(new Date(now + 3600_000)), allowWaiting: true } });
+  assert.equal((await state()).quiet, true);
+  await post('/api/sessions', { source: 'demo', id: 'q1', state: 'working', title: '조용히' });
+  await post('/api/sessions', { source: 'demo', id: 'q1', state: 'waiting' });
+  await post('/api/sessions', { source: 'demo', id: 'q1', state: 'done' });
+  const evs = (await state()).events.filter((e) => e.sid === 'demo:push:q1');
+  assert.deepEqual(evs.map((e) => [e.kind, !!e.silent]), [['done', true], ['waiting', false]]);
+  await put('/api/settings', { quiet: { from: '', to: '' } });
+  assert.equal((await state()).quiet, false);
+});
+
+test('타임라인: 일하고 기다린 구간이 쌓인다', async () => {
+  await post('/api/sessions', { source: 'demo', id: 'tl', state: 'working', title: '구간' });
+  await post('/api/sessions', { source: 'demo', id: 'tl', state: 'waiting' });
+  const { spans } = await fetch(base + '/api/timeline').then((r) => r.json());
+  assert.deepEqual(spans.filter((x) => x.id === 'demo:push:tl').map((x) => x.s), ['working', 'waiting']);
+  await post('/api/sessions', { source: 'demo', id: 'tl', state: 'done' });
+});
+
+test('워크플로우: 단계를 차례로 돌리고 실패하면 멈추며, 내용은 맥에서만 보이고 바뀐다', async () => {
+  const put = (buttons, headers = {}) => fetch(base + '/api/deck', { method: 'PUT', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ buttons }) }).then((r) => r.json());
+  const out = path.join(DATA, 'flow.txt');
+  const flow = { id: 'flow', label: '배포', icon: '🚀', color: 'coral', type: 'flow', confirm: true, timeout: 1, steps: [{ type: 'shell', value: `printf one > "${out}"` }, { type: 'wait', value: '1' }, { type: 'shell', value: `printf two >> "${out}"\necho 끝` }] };
+  const bad = { id: 'bad', label: '실패', type: 'flow', steps: [{ type: 'shell', value: 'echo 앞' }, { type: 'shell', value: 'echo 이유 >&2; exit 3' }, { type: 'shell', value: `printf never >> "${out}"` }] };
+  assert.equal((await put([flow, bad])).ok, true);
+  const run = await post('/api/deck/run', { id: 'flow' }).then((r) => r.json());
+  assert.equal(run.ok, true);
+  assert.equal('out' in run, false);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'onetwo');
+  const failed = await post('/api/deck/run', { id: 'bad' }).then((r) => r.json());
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /^2단계 실패 · 이유/);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'onetwo'); // 3단계는 돌지 않았다
+  const mine = await fetch(base + '/api/deck/runs').then((r) => r.json());
+  assert.deepEqual(mine.runs.slice(0, 2).map((x) => [x.id, x.ok, x.steps.length, x.total]), [['bad', false, 2, 3], ['flow', true, 3, 3]]);
+  assert.equal(mine.runs[1].steps[2].out, '끝');
+  // 밖에서는 단계 내용과 출력이 보이지 않고, 워크플로우를 만들거나 자동 실행을 걸 수 없다
+  const far = await fetch(base + '/api/deck/runs', { headers: REMOTE }).then((r) => r.json());
+  assert.equal(far.runs.every((x) => x.steps.every((st) => !('out' in st))), true);
+  const seen = await fetch(base + '/api/deck', { headers: REMOTE }).then((r) => r.json());
+  assert.deepEqual(seen.buttons[0].steps, []);
+  assert.equal(seen.buttons[0].locked, true);
+  assert.equal((await put([{ id: 'x', label: 'x', type: 'flow', steps: [{ type: 'shell', value: 'id' }] }], REMOTE)).ok, false);
+  assert.equal((await put([{ ...seen.buttons[0], label: '새 이름', steps: [{ type: 'shell', value: 'id' }], when: 'done', confirm: false }, { id: 'app', label: '앱', type: 'app', value: 'Slack', when: 'done' }], REMOTE)).ok, true);
+  const kept = await fetch(base + '/api/deck').then((r) => r.json());
+  assert.equal(kept.buttons[0].label, '새 이름');
+  assert.equal(kept.buttons[0].steps.length, 3);
+  assert.equal(kept.buttons[0].confirm, true);
+  assert.equal('when' in kept.buttons[0] || 'when' in kept.buttons[1], false);
+});
+
+test('자동 실행: 작업이 끝나면 조건이 맞는 버튼이 돌고, 알림 내용은 환경 변수로만 넘어간다', async () => {
+  const out = path.join(DATA, 'auto.txt');
+  await fetch(base + '/api/deck', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ buttons: [{ id: 'auto', label: '끝나면', type: 'shell', when: 'done', value: `printf '%s|%s' "$AGENT_DECK_EVENT" "$AGENT_DECK_TITLE" > "${out}"` }] }) });
+  assert.equal((await state()).deck[0].when, 'done');
+  await post('/api/sessions', { source: 'demo', id: 'auto', state: 'working', title: '$(touch hacked); 제목' });
+  await post('/api/sessions', { source: 'demo', id: 'auto', state: 'done' });
+  for (let i = 0; i < 40 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(fs.readFileSync(out, 'utf8'), 'done|$(touch hacked); 제목');
+  const { runs } = await fetch(base + '/api/deck/runs').then((r) => r.json());
+  assert.equal(runs[0].cause, 'auto');
 });

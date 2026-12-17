@@ -8,5 +8,6 @@
   "waitingRemindMinutes": 10,
   "stallMinutes": 15,
   "usageWarn": [80, 95],
+  "quiet": { "from": "", "to": "", "allowWaiting": true },
   "budgets": { "claudeFiveHourOutput": 0, "claudeWeekOutput": 0, "agyDaySteps": 0, "agyWeekSteps": 0 }
 }
