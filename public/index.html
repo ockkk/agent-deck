@@ -344,6 +344,7 @@
   #settings.closing, #away.closing { animation: fadeout .17s ease-in forwards; }
   /* 설정 */
   .sform { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .sform > * { flex: none; } /* 좁은 화면에서 줄이 눌려 겹치지 않고 스크롤되게 */
   .sform h4 { margin: 12px 0 0; font-size: 13px; font-weight: 700; color: var(--ink-3); } .sform h4:first-child { margin-top: 0; }
   .srow { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-height: 44px; font-size: 15px; color: var(--ink); }
   .srow > span:first-child { flex: 1 1 190px; min-width: 0; }
@@ -1062,9 +1063,18 @@ function render() { if (!data) return; setMood(); setBadge(); renderUsage(); ren
 // 아이패드는 화면을 터치하는 순간에만 소리를 켤 수 있고, 앱이 뒤로 갔다 오면 다시 멈춘다.
 // 그래서 터치할 때마다 소리 장치를 깨워 두고, 알림음을 낼 때도 멈춰 있으면 먼저 깨운다.
 let audioPrimed = false;
+// iOS에서 소리를 내는 방식. 기본(ambient)은 듣던 음악을 멈추지 않고 알림음을 섞지만, 무음 모드에서는 나지 않는다.
+// playback 은 무음 모드에서도 나는 대신 다른 앱의 음악을 멈춘다. 설정에서 기기마다 고른다.
+let soloSound = localStorage.soloSound === 'on';
+function setAudioMode() {
+  const type = soloSound ? 'playback' : 'ambient';
+  try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch {}
+}
+setAudioMode();
 function unlockAudio() {
+  if (!sound) return; // 소리를 꺼 둔 기기에서는 소리 장치를 건드리지 않는다
   try {
-    if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; // 무음 모드에서도 알림음이 나게
+    setAudioMode();
     if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
     if (audio.state !== 'running') audio.resume().catch(() => {});
     if (!audioPrimed) { // 터치 중에 (들리지 않는) 소리를 한 번 내야 이후 재생이 풀린다
@@ -1074,7 +1084,7 @@ function unlockAudio() {
   } catch {}
 }
 for (const type of ['pointerdown', 'touchend', 'keydown']) document.addEventListener(type, unlockAudio, { capture: true, passive: true });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && audio && audio.state !== 'running') audio.resume().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && sound && audio && audio.state !== 'running') audio.resume().catch(() => {}); });
 
 // 알림 종류마다 소리가 다르다: 완료는 두 음 올라가고, 내 차례는 세 음이 빠르게 올라가고, 경고는 두 음 내려간다.
 const TUNES = { done: [880, 1318.5], waiting: [1046.5, 1318.5, 1568], remind: [1046.5, 1318.5, 1568], stalled: [659.3, 523.3], usage: [659.3, 523.3] };
@@ -1252,7 +1262,7 @@ document.addEventListener('click', (e) => {
   else if (b.dataset.key) pressKey(b);
   else if (b.id === 'editBtn') openEditor();
   else if (b.dataset.f) { filter = b.dataset.f; renderSessions(); $('sessions').scrollTop = 0; b.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }); }
-  else if (b.id === 'soundBtn') { sound = !sound; localStorage.sound = sound ? 'on' : 'off'; renderMac(); if (sound) chime(); }
+  else if (b.id === 'soundBtn') { sound = !sound; localStorage.sound = sound ? 'on' : 'off'; renderMac(); if (sound) { unlockAudio(); chime(); } }
 });
 
 // Esc 로 맨 위에 뜬 창을 닫는다
@@ -1293,7 +1303,7 @@ async function openSettings() {
     ${dest('sTgChat', 'Telegram 대화 ID', n.has.telegram, '대화 ID')}
     ${dest('sWebhook', '웹훅 주소', n.has.webhook, 'https://…')}
     <h4>이 기기</h4>
-    <div class="srow">${check('sSound', sound, '알림 소리')}${check('sVoice', voiceOn, '음성으로 읽어 주기')}${check('sStandby', standbyOn, '5분 뒤 어두운 대기 화면')}${check('sFx', fxOn, '배경과 구체 움직임')}</div>`;
+    <div class="srow">${check('sSound', sound, '알림 소리')}${check('sVoice', voiceOn, '음성으로 읽어 주기')}${navigator.audioSession ? check('sSolo', soloSound, '무음 모드에서도 소리 내기 (듣던 음악이 멈춤)') : ''}${check('sStandby', standbyOn, '5분 뒤 어두운 대기 화면')}${check('sFx', fxOn, '배경과 구체 움직임')}</div>`;
   $('sform').scrollTop = 0;
   show('settings');
 }
@@ -1313,6 +1323,7 @@ async function saveSettings() {
   const r = await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json()).catch(() => ({ ok: false, message: '맥에 연결할 수 없습니다' }));
   if (!r.ok) return toast('저장하지 못했습니다 · ' + (r.message || ''));
   sound = on('sSound'); localStorage.sound = sound ? 'on' : 'off';
+  if ($('sSolo')) { soloSound = on('sSolo'); localStorage.soloSound = soloSound ? 'on' : 'off'; setAudioMode(); }
   standbyOn = on('sStandby'); localStorage.standby = standbyOn ? 'on' : 'off';
   fxOn = on('sFx'); localStorage.fx = fxOn ? 'on' : 'off';
   voiceOn = on('sVoice'); localStorage.voice = voiceOn ? 'on' : 'off';
